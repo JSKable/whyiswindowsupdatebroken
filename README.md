@@ -4,6 +4,8 @@ One portable exe that shows why Windows Update is paused, stalled, blocked or br
 
 ![Overview](docs/overview.png)
 
+> **Early version.** So far it has only been tested under Wine and with demo data, not on real Windows. Try it on a spare PC or VM first. The exe is not signed, so SmartScreen may warn.
+
 ## What it checks
 
 - **State:** pauses, pending restarts, restarts that did not help, installs or downloads that never finished, last successful check and install
@@ -29,7 +31,7 @@ Needs 64-bit Windows 10 or 11.
     cargo build --release --target x86_64-pc-windows-gnullvm    # needs llvm-mingw on PATH
     cargo test                                                  # rules and parsers, any OS
 
-In the dev container, `source ~/.local/opt/win-toolchain/env.sh` first. `WIWUB_WINE=1` with `--include-ignored` and Wine as the runner also executes the fixes that change the system. **Never run that on a real PC.**
+`WIWUB_WINE=1` with `--include-ignored` and Wine as the runner also executes the fixes that change the system. **Never run that on a real PC.**
 
 ## Layout
 
