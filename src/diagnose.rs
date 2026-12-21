@@ -139,6 +139,7 @@ pub fn diagnose(s: &Snapshot) -> Vec<Finding> {
     network(s, &mut o);
     version(s, &mut o);
     upgrade(s, &mut o);
+    language(s, &mut o);
     o.0.sort_by_key(|f| f.kind); // stable: keeps rule order inside a kind
     o.0
 }
@@ -1009,6 +1010,20 @@ fn upgrade(s: &Snapshot, o: &mut Out) {
             "The unsupported hardware override is set",
             "AllowUpgradesWithUnsupportedTPMOrCPU lets Setup skip the CPU and TPM 2.0 checks when it is run by hand. It does not make Windows Update offer the upgrade.",
         )
+        .up();
+    }
+}
+
+fn language(s: &Snapshot, o: &mut Out) {
+    if let Some((old, _)) = &s.os.lang_before {
+        o.add(
+            "lang-changed",
+            Kind::Warning,
+            "The Windows language was changed for an upgrade that has not happened yet",
+            "Finish the upgrade, or put the original language back.",
+        )
+        .ev(format!("InstallLanguage was {} ({old})", crate::media::tag_of(old).unwrap_or("another language")))
+        .fix(&[Fix::RestoreLanguage])
         .up();
     }
 }

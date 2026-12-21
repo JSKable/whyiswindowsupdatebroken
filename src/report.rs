@@ -19,6 +19,9 @@ pub fn text(s: &Snapshot, findings: &[Finding]) -> String {
     l(format!("  {} {} build {}.{} {}", s.os.name(), s.os.edition_name(), s.os.build, s.os.ubr, s.os.arch));
     l(format!("  {}, {} memory", s.hw.cpu, gb(s.hw.ram)));
     l(format!("  {} free of {} on {}", gb(s.disk.free), gb(s.disk.total), s.disk.system_drive));
+    if let Some(x) = &s.os.lang {
+        l(format!("  Installed language {x}, display languages {}", s.os.ui_langs.join(", ")));
+    }
     l(format!("  Last full boot {} ago", span(s.os.uptime_secs as i64)));
     let when = |t: Option<Time>| t.map(local).unwrap_or("unknown".into());
     l(format!("  Last successful check {}, last successful install {}", when(s.last_search_ok), when(s.last_install_ok)));

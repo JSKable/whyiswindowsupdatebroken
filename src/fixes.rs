@@ -21,6 +21,9 @@ pub enum Fix {
     RerunAppraiser,
     ClearSetupLeftovers,
     EnableWinRe,
+    MatchLanguage,
+    RestoreLanguage,
+    InstallWin11,
     CollectLogs,
     StorageSettings,
     Restart,
@@ -41,6 +44,8 @@ pub const ALL: &[Fix] = &[
     Fix::RerunAppraiser,
     Fix::ClearSetupLeftovers,
     Fix::EnableWinRe,
+    Fix::MatchLanguage,
+    Fix::RestoreLanguage,
     Fix::ClearProxy,
     Fix::CleanHosts,
     Fix::SyncTime,
@@ -66,6 +71,8 @@ pub enum Act {
     CleanHosts,
     CollectLogs,
     OpenUri(&'static str),
+    /// Start Windows Setup from this drive with these arguments.
+    StartSetup(String, Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +97,7 @@ impl Step {
             Act::RemoveSetupFolder(p) => format!("save logs from {p}, then delete it"),
             Act::CleanHosts => "back up the hosts file, then comment out lines that block update servers".into(),
             Act::CollectLogs => "copy update and setup logs into one zip next to this program".into(),
+            Act::StartSetup(root, a) => format!("{root}setup.exe {}", a.join(" ")),
             Act::OpenUri(u) => format!("open {u}"),
         }
     }
@@ -173,6 +181,46 @@ fn restart_wu() -> Step {
     act(Act::StopService("wuauserv")).optional()
 }
 
+const NLS_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Nls\Language";
+const MARK_KEY: &str = r"HKLM\SOFTWARE\WhyIsWindowsUpdateBroken";
+
+/// Language to switch Windows to: the ISO's, or en-US when no ISO is chosen.
+pub fn target_lang(s: &Snapshot) -> &'static str {
+    s.media.as_ref().and_then(|m| m.lang.as_deref()).and_then(crate::media::known).unwrap_or("en-US")
+}
+fn has_pack(s: &Snapshot) -> bool {
+    s.os.ui_langs.iter().any(|l| l.eq_ignore_ascii_case(target_lang(s)))
+}
+fn set_nls(name: &str, langid: &str) -> Step {
+    cmd("reg.exe", &["add", NLS_KEY, "/v", name, "/t", "REG_SZ", "/d", langid, "/f"])
+}
+
+fn match_language(s: &Snapshot) -> Vec<Step> {
+    let to = target_lang(s);
+    // The old value must be known, or there would be nothing to put back.
+    let (Some(from), Some(id)) = (s.os.lang.as_deref(), crate::media::langid(to)) else { return vec![] };
+    if from.eq_ignore_ascii_case(to) {
+        return vec![];
+    }
+    let mut v = vec![];
+    if !has_pack(s) {
+        let c = format!("$ProgressPreference = 'SilentlyContinue'; Install-Language -Language {to} -ErrorAction Stop | Out-String");
+        v.push(cmd(r"WindowsPowerShell\v1.0\powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &c]).optional());
+    }
+    v.push(cmd("reg.exe", &["export", NLS_KEY, r"%BACKUP%\language.reg", "/y"]));
+    // Keep the first original if the language is changed twice.
+    if s.os.lang_before.is_none() {
+        let old = crate::media::langid(from).unwrap_or("0409");
+        let default = s.os.nls_default.as_deref().unwrap_or(old);
+        for (n, d) in [("InstallLanguage", old), ("Default", default), ("LanguageBuild", &s.os.build.to_string())] {
+            v.push(cmd("reg.exe", &["add", MARK_KEY, "/v", n, "/t", "REG_SZ", "/d", d, "/f"]));
+        }
+    }
+    v.push(set_nls("InstallLanguage", id));
+    v.push(set_nls("Default", id));
+    v
+}
+
 fn scan() -> Step {
     cmd("UsoClient.exe", &["StartInteractiveScan"]).optional()
 }
@@ -197,6 +245,9 @@ impl Fix {
             Fix::RerunAppraiser => "Re-run the upgrade compatibility check",
             Fix::ClearSetupLeftovers => "Clear leftovers of a failed upgrade",
             Fix::EnableWinRe => "Turn on the recovery environment",
+            Fix::MatchLanguage => "Match the Windows language to the ISO",
+            Fix::RestoreLanguage => "Put the original Windows language back",
+            Fix::InstallWin11 => "Upgrade to Windows 11 from the ISO",
             Fix::CollectLogs => "Collect logs into a zip",
             Fix::StorageSettings => "Free up disk space",
             Fix::Restart => "Restart the PC",
@@ -222,6 +273,9 @@ impl Fix {
             Fix::RerunAppraiser => "Runs Microsoft's Compatibility Appraiser so old 'not compatible' results are evaluated again. Takes a few minutes.",
             Fix::ClearSetupLeftovers => "Saves the logs, then deletes $WINDOWS.~BT and $WINDOWS.~WS so the next attempt starts clean.",
             Fix::EnableWinRe => "Runs reagentc /enable. Feature upgrades and some security updates need WinRE.",
+            Fix::MatchLanguage => "Adds the language pack if it is missing, then sets the system default language (InstallLanguage) that Windows Setup compares with its ISO. Without an ISO chosen, uses English (United States).",
+            Fix::RestoreLanguage => "Undoes the language change if the upgrade did not go ahead.",
+            Fix::InstallWin11 => "Starts Windows Setup and keeps files and apps. If Setup cannot keep the apps, it closes and does not continue.",
             Fix::CollectLogs => "Gathers this report, CBS, DISM, Panther, SetupDiag and update event logs for escalation.",
             Fix::StorageSettings => "Opens Storage settings, where Cleanup recommendations can remove old files.",
             Fix::Restart => "Restarts in 30 seconds. A Restart finishes pending updates; Shut down with Fast Startup may not.",
@@ -244,6 +298,11 @@ impl Fix {
             Fix::ClearBits => Some("Downloads queued by other programs are cancelled too.".into()),
             Fix::ClearProxy => Some("If this network needs a proxy, updates will stop working until it is set again.".into()),
             Fix::ClearSetupLeftovers => Some("Any Windows upgrade that is partly downloaded or staged starts over. Windows.old is not touched.".into()),
+            Fix::MatchLanguage => Some(format!(
+                "{}Start the upgrade straight afterwards, before restarting. The old values are saved, and can be put back here. Editing this value is a common technician's workaround, not something Microsoft documents.",
+                if has_pack(s) { "" } else { "The language pack is not installed yet. If it cannot be added automatically, the language value is still changed. " }
+            )),
+            Fix::InstallWin11 => Some("Have a backup first, and the BitLocker recovery key if the drive is encrypted. Close other programs and connect power. The PC restarts several times and cannot be used for an hour or more. You accept Microsoft's licence terms in Setup itself. Going back is possible for 10 days.".into()),
             Fix::Restart => Some("Save open work first. Run 'shutdown /a' to cancel.".into()),
             Fix::ComponentCleanup => Some("Can take a long time. Do not turn off the PC while it runs.".into()),
             _ => None,
@@ -329,6 +388,20 @@ impl Fix {
                 s.setup.leftovers.iter().map(|p| act(Act::RemoveSetupFolder(p.clone()))).collect()
             }
             Fix::EnableWinRe => vec![cmd("reagentc.exe", &["/enable"]), cmd("reagentc.exe", &["/info"])],
+            Fix::MatchLanguage => match_language(s),
+            Fix::RestoreLanguage => {
+                let Some((i, d)) = &s.os.lang_before else { return vec![] };
+                vec![set_nls("InstallLanguage", i), set_nls("Default", d), cmd("reg.exe", &["delete", MARK_KEY, "/f"])]
+            }
+            Fix::InstallWin11 => {
+                let Some(m) = &s.media else { return vec![] };
+                let checks = crate::media::preflight(s, &crate::diagnose::diagnose(s), m);
+                if checks.iter().any(|c| c.level == crate::media::Level::Stop) {
+                    return vec![];
+                }
+                let args = ["/auto", "upgrade", "/dynamicupdate", if m.dynamic { "enable" } else { "disable" }];
+                vec![act(Act::StartSetup(m.root.clone(), args.map(String::from).to_vec()))]
+            }
             Fix::CollectLogs => vec![act(Act::CollectLogs)],
             Fix::StorageSettings => vec![act(Act::OpenUri("ms-settings:storagesense"))],
             Fix::Restart => {
@@ -339,6 +412,9 @@ impl Fix {
 
     pub fn why_empty(self, s: &Snapshot) -> &'static str {
         match self {
+            Fix::MatchLanguage => "Windows already uses that language.",
+            Fix::RestoreLanguage => "This tool has not changed the language.",
+            Fix::InstallWin11 => "Something on the Install Windows 11 page still stops the upgrade.",
             Fix::ClearSetupLeftovers if s.setup.running => "Windows Setup is running, so its files are left alone.",
             Fix::ClearSetupLeftovers => "No leftover setup folders.",
             Fix::ResumeUpdates => "Updates are not paused in Settings.",
@@ -394,6 +470,34 @@ mod tests {
         assert!(!Fix::ClearSetupLeftovers.plan(&s).is_empty());
         s.setup.running = true;
         assert!(Fix::ClearSetupLeftovers.plan(&s).is_empty());
+    }
+
+    #[test]
+    fn language_change_saves_the_original_first() {
+        let mut s = demo::healthy();
+        assert!(Fix::MatchLanguage.plan(&s).is_empty() && Fix::RestoreLanguage.plan(&s).is_empty());
+        s.os.lang = Some("en-GB".into());
+        s.os.ui_langs = vec!["en-GB".into()];
+        s.os.nls_default = Some("0c09".into());
+        let p: Vec<String> = Fix::MatchLanguage.plan(&s).iter().map(|x| x.show()).collect();
+        let at = |t: &str| p.iter().position(|x| x.contains(t)).unwrap_or_else(|| panic!("{t} in {p:#?}"));
+        assert!(at("Install-Language -Language en-US") < at("reg.exe export"));
+        assert!(at("reg.exe export") < at(r"UpdateBroken /v InstallLanguage /t REG_SZ /d 0809"));
+        assert!(at(r"UpdateBroken /v Default /t REG_SZ /d 0c09") < at(r"Nls\Language /v InstallLanguage /t REG_SZ /d 0409"));
+        // A second change must not overwrite the saved original.
+        s.os.lang_before = Some(("0809".into(), "0c09".into()));
+        assert!(!Fix::MatchLanguage.plan(&s).iter().any(|x| x.show().contains("LanguageBuild")));
+        assert!(Fix::RestoreLanguage.plan(&s)[1].show().contains("/v Default /t REG_SZ /d 0c09"));
+    }
+
+    #[test]
+    fn setup_only_starts_when_nothing_stops_it() {
+        let mut s = demo::pinned();
+        assert!(Fix::InstallWin11.plan(&s).is_empty());
+        s.media = Some(crate::media::tests::good());
+        assert_eq!(Fix::InstallWin11.plan(&s)[0].show(), r"E:\setup.exe /auto upgrade /dynamicupdate enable");
+        s.os.lang = Some("en-GB".into());
+        assert!(Fix::InstallWin11.plan(&s).is_empty());
     }
 
     #[test]

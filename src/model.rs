@@ -32,6 +32,9 @@ pub struct Snapshot {
     pub profiles: Profiles,
     /// Checks that could not be completed, so "no finding" is never mistaken for "fine".
     pub notes: Vec<String>,
+    /// Install media chosen in the app. Belongs to the session, not to the report.
+    #[serde(skip)]
+    pub media: Option<crate::media::Media>,
 }
 
 impl Default for Snapshot {
@@ -60,6 +63,7 @@ impl Default for Snapshot {
             cbs_codes: vec![],
             profiles: Profiles::default(),
             notes: vec![],
+            media: None,
         }
     }
 }
@@ -77,6 +81,14 @@ pub struct Os {
     pub server: bool,
     pub uptime_secs: u64,
     pub fast_startup: bool,
+    /// System default UI language: the one Windows Setup compares with its media.
+    pub lang: Option<String>,
+    /// The system locale value next to it, as stored ("0409").
+    pub nls_default: Option<String>,
+    /// Fully installed display languages.
+    pub ui_langs: Vec<String>,
+    /// (InstallLanguage, Default) from before this tool changed them, while that change is in force.
+    pub lang_before: Option<(String, String)>,
 }
 
 impl Os {

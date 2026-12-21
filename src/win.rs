@@ -183,6 +183,28 @@ pub fn is_elevated() -> bool {
     unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
 }
 
+const NLS: &str = r"SYSTEM\CurrentControlSet\Control\Nls\Language";
+
+/// What this tool saved before changing the language. Ignored once the upgrade has happened.
+fn lang_before() -> Option<(String, String)> {
+    let g = |n| val::<String>(r"SOFTWARE\WhyIsWindowsUpdateBroken", n);
+    if g("LanguageBuild")? != val::<String>(CV, "CurrentBuildNumber")? {
+        return None;
+    }
+    let (i, d) = (g("InstallLanguage")?, g("Default")?);
+    let hex = |s: &str| s.len() == 4 && s.bytes().all(|c| c.is_ascii_hexdigit());
+    (hex(&i) && hex(&d)).then_some((i, d))
+}
+
+/// Setup percentage, and minutes since it last wrote to its log.
+pub fn setup_progress() -> Option<(u32, Option<i64>)> {
+    if !setup_running() {
+        return None;
+    }
+    let quiet = setup_log_dirs().iter().filter_map(|d| modified(&d.join("setupact.log"))).max().map(|t| (Utc::now() - t).num_minutes());
+    Some((val(r"SYSTEM\Setup\MoSetup\Volatile", "SetupProgress").unwrap_or(0), quiet))
+}
+
 fn os() -> Os {
     let k = key(CV);
     let g = |n: &str| k.as_ref().and_then(|k| k.get_value::<String, _>(n).ok()).unwrap_or_default();
@@ -196,6 +218,10 @@ fn os() -> Os {
         arch: std::env::var("PROCESSOR_ARCHITEW6432").or_else(|_| std::env::var("PROCESSOR_ARCHITECTURE")).unwrap_or_default(),
         server: g("InstallationType").to_lowercase().starts_with("server"),
         uptime_secs: unsafe { GetTickCount64() } / 1000,
+        lang: val::<String>(NLS, "InstallLanguage").and_then(|l| crate::media::tag_of(&l)).map(String::from),
+        ui_langs: key(r"SYSTEM\CurrentControlSet\Control\MUI\UILanguages").map(|k| k.enum_keys().flatten().collect()).unwrap_or_default(),
+        nls_default: val::<String>(NLS, "Default").filter(|d| d.len() == 4 && d.bytes().all(|c| c.is_ascii_hexdigit())),
+        lang_before: lang_before(),
         fast_startup: val::<u32>(r"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled") == Some(1),
     }
 }
@@ -750,6 +776,23 @@ fn store() -> Result<Option<Store>, String> {
         let line = t.lines().map(str::trim).filter(|l| !l.is_empty()).find(|l| l.starts_with("Error")).unwrap_or("unexpected DISM output");
         Err(line.to_string())
     }
+}
+
+/// Start Windows Setup and leave it running. It has its own window from here on.
+pub fn start_setup(root: &str, args: &[String]) -> Result<(), String> {
+    let exe = Path::new(root).join("setup.exe");
+    let mut c = std::process::Command::new(&exe).args(args).current_dir(root).spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))?;
+    // Setup hands over to other processes, so only an early exit with an error means anything.
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(500));
+        if let Ok(Some(st)) = c.try_wait() {
+            return match st.code().unwrap_or(-1) {
+                0 => Ok(()),
+                n => Err(format!("Windows Setup closed straight away: {}", crate::errors::describe(n as u32))),
+            };
+        }
+    }
+    Ok(())
 }
 
 /// Start this program again with administrator rights.

@@ -37,7 +37,7 @@ fn hist(s: &Snapshot, days: i64, title: &str, outcome: Outcome, code: u32) -> Hi
 pub fn healthy() -> Snapshot {
     let mut s = Snapshot { computer: "DESK-014".into(), elevated: true, ..Default::default() };
     let now = s.taken;
-    s.os = Os { version: "26H2".into(), build: 26300, ubr: 10253, edition: "Professional".into(), arch: "AMD64".into(), server: false, uptime_secs: 93_000, fast_startup: true };
+    s.os = Os { version: "26H2".into(), build: 26300, ubr: 10253, edition: "Professional".into(), arch: "AMD64".into(), server: false, uptime_secs: 93_000, fast_startup: true, lang: Some("en-US".into()), nls_default: Some("0409".into()), ui_langs: vec!["en-US".into()], lang_before: None };
     s.services = vec![
         svc("wuauserv", "Windows Update", "Finds, downloads and installs updates", StartType::Manual, true),
         svc("UsoSvc", "Update Orchestrator", "Decides when to scan, download, install and restart", StartType::Auto, true),

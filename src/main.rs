@@ -6,11 +6,15 @@ mod demo;
 mod diagnose;
 mod errors;
 mod fixes;
+mod media;
+#[cfg(windows)]
+mod media_win;
 mod model;
 mod parse;
 mod report;
 mod run;
 mod ui;
+mod ui_install;
 #[cfg(windows)]
 mod win;
 
@@ -86,6 +90,7 @@ fn start() -> Result<(), String> {
     };
     let page = match a.page.as_deref() {
         Some("upgrade") => ui::Page::Upgrade,
+        Some("install") => ui::Page::Install,
         Some("services") => ui::Page::Services,
         Some("history") => ui::Page::History,
         Some("fixes") => ui::Page::Fixes,
@@ -93,6 +98,31 @@ fn start() -> Result<(), String> {
         _ => ui::Page::Overview,
     };
     window(a.renderer.as_deref(), source, snap, page)
+}
+
+/// Start over with OpenGL, for PCs where DirectX 12 does not work.
+fn relaunch_opengl() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe).args(std::env::args().skip(1)).args(["--renderer", "opengl"]).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Graphics setup can panic instead of returning an error. Without this the window would just never appear.
+fn catch_crashes(may_retry: bool) {
+    let main = std::thread::current().id();
+    let old = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        old(info);
+        // A crashed background check is reported by the scan itself.
+        if std::thread::current().id() != main {
+            return;
+        }
+        let drawn = ui::DRAWN.load(std::sync::atomic::Ordering::Relaxed);
+        if !drawn && may_retry && relaunch_opengl().is_ok() {
+            std::process::exit(0);
+        }
+        message(&format!("The program crashed.\n\n{info}\n\nUse --report FILE.txt to get the results without a window."));
+        std::process::exit(1);
+    }));
 }
 
 fn window(renderer: Option<&str>, source: ui::Source, snap: Option<Snapshot>, page: ui::Page) -> Result<(), String> {
@@ -108,14 +138,12 @@ fn window(renderer: Option<&str>, source: ui::Source, snap: Option<Snapshot>, pa
         renderer: if gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         ..Default::default()
     };
+    catch_crashes(renderer.is_none());
     let r = eframe::run_native("whyiswindowsupdatebroken", options, Box::new(move |cc| Ok(Box::new(ui::App::new(&cc.egui_ctx, source, snap, page)))));
     match r {
         Ok(()) => Ok(()),
         // No usable DirectX 12: start over with OpenGL, unless the user chose the renderer.
-        Err(_) if renderer.is_none() => {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            std::process::Command::new(exe).args(std::env::args().skip(1)).args(["--renderer", "opengl"]).spawn().map(|_| ()).map_err(|e| e.to_string())
-        }
+        Err(_) if renderer.is_none() => relaunch_opengl(),
         Err(e) => Err(format!("No window could be opened: {e}\n\nUse --report FILE.txt to get the results without one.")),
     }
 }

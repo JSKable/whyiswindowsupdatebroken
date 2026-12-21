@@ -11,6 +11,7 @@ use std::time::Instant;
 pub enum Page {
     Overview,
     Upgrade,
+    Install,
     Services,
     History,
     Fixes,
@@ -19,6 +20,7 @@ pub enum Page {
 const PAGES: &[(Page, &str)] = &[
     (Page::Overview, "Overview"),
     (Page::Upgrade, "Windows 11 upgrade"),
+    (Page::Install, "Install Windows 11"),
     (Page::Services, "Services"),
     (Page::History, "History"),
     (Page::Fixes, "Fixes"),
@@ -33,19 +35,19 @@ pub enum Source {
     File(String),
 }
 
-struct Colors {
-    bg: Color32,
-    side: Color32,
-    card: Color32,
-    line: Color32,
-    text: Color32,
-    dim: Color32,
-    accent: Color32,
-    on_accent: Color32,
-    red: Color32,
-    amber: Color32,
-    blue: Color32,
-    green: Color32,
+pub struct Colors {
+    pub bg: Color32,
+    pub side: Color32,
+    pub card: Color32,
+    pub line: Color32,
+    pub text: Color32,
+    pub dim: Color32,
+    pub accent: Color32,
+    pub on_accent: Color32,
+    pub red: Color32,
+    pub amber: Color32,
+    pub blue: Color32,
+    pub green: Color32,
 }
 
 fn rgb(h: u32) -> Color32 {
@@ -84,11 +86,15 @@ struct Log {
     result: Option<bool>,
 }
 
+/// Set once a second frame starts, which proves that the first one reached the screen.
+pub static DRAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub struct App {
-    source: Source,
-    data: Option<(Snapshot, Vec<Finding>, Verdict)>,
+    pub install: crate::ui_install::State,
+    pub source: Source,
+    pub data: Option<(Snapshot, Vec<Finding>, Verdict)>,
     scan: Option<(Receiver<Snapshot>, Instant)>,
-    page: Page,
+    pub page: Page,
     confirm: Option<Fix>,
     job: Option<run::Job>,
     log: Option<Log>,
@@ -161,6 +167,7 @@ impl App {
         setup_fonts(ctx);
         setup_style(ctx);
         let mut a = App {
+            install: Default::default(),
             source,
             data: None,
             scan: None,
@@ -180,7 +187,9 @@ impl App {
         a
     }
 
-    fn load(&mut self, s: Snapshot) {
+    pub fn load(&mut self, mut s: Snapshot) {
+        // The chosen ISO outlives a rescan.
+        s.media = self.install.media.clone();
         let f = diagnose::diagnose(&s);
         let v = diagnose::verdict(&s, &f);
         self.data = Some((s, f, v));
@@ -206,7 +215,7 @@ impl App {
         }
     }
 
-    fn say(&mut self, t: impl Into<String>) {
+    pub fn say(&mut self, t: impl Into<String>) {
         self.toast = Some((t.into(), Instant::now()));
     }
 
@@ -224,6 +233,7 @@ impl App {
                 Err(_) => ctx.request_repaint_after_secs(0.1),
             }
         }
+        self.poll_install(ctx);
         let mut finished = None;
         if let (Some(job), Some(log)) = (&self.job, &mut self.log) {
             while let Ok(m) = job.rx.try_recv() {
@@ -255,7 +265,7 @@ impl App {
         }
         if let Some(fix) = finished {
             self.job = None;
-            if !matches!(fix, Fix::CollectLogs | Fix::Restart | Fix::StorageSettings) {
+            if !matches!(fix, Fix::CollectLogs | Fix::Restart | Fix::StorageSettings | Fix::InstallWin11) {
                 self.rescan(ctx);
             }
         }
@@ -291,11 +301,11 @@ impl App {
 
 // ---- drawing helpers ----
 
-fn colors(ui: &Ui) -> Colors {
+pub fn colors(ui: &Ui) -> Colors {
     Colors::of(ui.visuals().dark_mode)
 }
 
-fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let c = colors(ui);
     egui::Frame::new()
         .fill(c.card)
@@ -310,7 +320,7 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// Status mark. The shape differs as well as the colour.
-fn mark(ui: &mut Ui, k: Option<Kind>, size: f32) {
+pub fn mark(ui: &mut Ui, k: Option<Kind>, size: f32) {
     let c = colors(ui);
     let col = c.kind(k);
     let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
@@ -353,12 +363,12 @@ fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::window(&ctx.global_style()).corner_radius(10).inner_margin(Margin::same(22))
 }
 
-fn dim(ui: &mut Ui, t: impl Into<String>) {
+pub fn dim(ui: &mut Ui, t: impl Into<String>) {
     let c = colors(ui);
     ui.label(RichText::new(t).color(c.dim));
 }
 
-fn heading(ui: &mut Ui, t: &str, sub: &str) {
+pub fn heading(ui: &mut Ui, t: &str, sub: &str) {
     ui.label(RichText::new(t).font(semibold(22.0)));
     if !sub.is_empty() {
         dim(ui, sub);
@@ -366,7 +376,7 @@ fn heading(ui: &mut Ui, t: &str, sub: &str) {
     ui.add_space(8.0);
 }
 
-fn primary(ui: &mut Ui, t: &str) -> egui::Response {
+pub fn primary(ui: &mut Ui, t: &str) -> egui::Response {
     let c = colors(ui);
     ui.add(egui::Button::new(RichText::new(t).color(c.on_accent)).fill(c.accent).stroke(Stroke::NONE))
 }
@@ -462,6 +472,9 @@ fn can_run(source: &Source, s: &Snapshot, fix: Fix) -> Result<(), &'static str> 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if ctx.cumulative_frame_nr() > 1 {
+            DRAWN.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.poll(&ctx);
         if ctx.input(|i| i.key_pressed(egui::Key::F5)) && self.job.is_none() {
             self.rescan(&ctx);
@@ -493,6 +506,7 @@ impl eframe::App for App {
                         (None, _) => self.scanning(ui),
                         (_, Page::Overview) => self.overview(ui, &mut want),
                         (_, Page::Upgrade) => self.upgrade(ui, &mut want),
+                        (_, Page::Install) => self.install_page(ui, &mut want),
                         (_, Page::Services) => self.services(ui, &mut want),
                         (_, Page::History) => self.history(ui),
                         (_, Page::Fixes) => self.fixes(ui, &mut want),
@@ -1043,7 +1057,7 @@ impl App {
     }
 }
 
-fn link(ui: &mut Ui, text: &str, url: &str) {
+pub fn link(ui: &mut Ui, text: &str, url: &str) {
     if ui.link(text).on_hover_text(url).clicked() {
         #[cfg(windows)]
         crate::win::open(url);

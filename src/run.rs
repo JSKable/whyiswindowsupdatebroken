@@ -201,6 +201,17 @@ mod imp {
             Act::RemoveSetupFolder(p) => remove_setup(Path::new(p), out),
             Act::CleanHosts => clean_hosts(out).map_err(io),
             Act::CollectLogs => collect(snap, out).map_err(io),
+            Act::StartSetup(root, a) => {
+                if win::setup_running() {
+                    return Err("Windows Setup is already running".into());
+                }
+                if !crate::media_win::signed(&Path::new(root).join("setup.exe")) {
+                    return Err("setup.exe is missing or not signed by a trusted publisher".into());
+                }
+                win::start_setup(root, a)?;
+                out.send(Msg::Line("Windows Setup is open. Continue in its window.".into()));
+                Ok(())
+            }
             Act::OpenUri(u) => win::open(u).then_some(()).ok_or_else(|| format!("could not open {u}")),
         }
     }
