@@ -4,7 +4,7 @@ One portable exe that shows why Windows Update is paused, stalled, blocked or br
 
 ![Overview](docs/overview.png)
 
-> **Early version.** Tested on one Windows 10 21H2 virtual machine (UK English) that it upgraded to Windows 11 24H2 with files and apps kept, and under Wine. Try it on a spare PC or VM before a customer's. The exe is not signed: SmartScreen may warn, and Microsoft Defender's machine-learning detection has flagged it as a trojan on an up-to-date PC. That is a false positive, but check the SHA-256 against the release page before allowing it.
+> **Early version.** Tested on one virtual machine installed in UK English, which it upgraded from Windows 10 21H2 to Windows 11 24H2 and, from a fresh copy, from 22H2 to 26H2, with files and apps kept both times. Not yet tested on physical PCs. Try it on a spare PC or VM before a customer's. The exe is not signed: SmartScreen may warn, and Microsoft Defender's machine-learning detection has flagged it as a trojan on an up-to-date PC. That is a false positive, but check the SHA-256 against the release page before allowing it.
 
 ## What it checks
 
@@ -23,7 +23,7 @@ The **Install Windows 11** page does an in-place upgrade that keeps files and ap
 
 1. **Get the ISO.** Opens Microsoft's download page, then picks the file up from Downloads, compares it with the SHA-256 list Microsoft publishes, and mounts it. An existing ISO, USB stick or disc works too. Microsoft does not offer a permanent direct link, so choosing the language and clicking download happens in the browser.
 2. **Match the language.** Setup only keeps apps when the ISO matches the system default UI language. This installs the display language if it is missing (on Windows 10, one file out of Microsoft's language pack ISO). It then sets `InstallLanguage` and `Default` under `HKLM\SYSTEM\CurrentControlSet\Control\Nls\Language`. The old values are saved and can be put back. A restart is needed: Setup reads the language Windows started with, and Windows puts the old value back if the language is not installed. Microsoft documents the matching rule, but not this registry change.
-3. **Start.** Checks language, edition, version, architecture, hardware, safeguard holds, pending restarts and disk space, then runs `setup.exe /auto upgrade`. If Setup asks what to keep, only continue with **Keep personal files and apps**. If that is greyed out, close Setup: the other choices remove apps or everything.
+3. **Start.** Checks language, edition, version, architecture, hardware, safeguard holds, pending restarts and disk space, then runs `setup.exe /auto upgrade /dynamicupdate disable`. Letting Setup update itself first is optional and off: in December 2026 that crashed it on Windows 10 with `0xC06D007F`. If Setup asks what to keep, only continue with **Keep personal files and apps**. If that is greyed out, close Setup: the other choices remove apps or everything.
 
 It does not bypass Windows 11 hardware requirements.
 
