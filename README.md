@@ -56,3 +56,7 @@ Needs 64-bit Windows 10 or 11.
 | `ui.rs`, `ui_install.rs`, `report.rs` | window, upgrade page, text report |
 
 Version end dates are in `RELEASES` in `diagnose.rs`. Add new Windows releases there.
+
+## Licence
+
+[MIT](LICENSE)

@@ -214,6 +214,9 @@ pub struct WuEvent {
     pub id: u32,
     pub title: String,
     pub code: u32,
+    /// Which update service it came from, as a GUID. Microsoft Store has its own.
+    #[serde(default)]
+    pub service: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

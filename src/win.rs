@@ -69,7 +69,7 @@ pub fn collect() -> Snapshot {
     let wsus = policies.iter().find(|p| p.name.eq_ignore_ascii_case("WUServer")).map(|p| p.value.clone());
 
     let agent = job("Windows Update history", agent);
-    let dates = job("Last check and install dates", last_success);
+    let searches = job("Windows Update search log", searches);
     let events = job("Windows Update event log", events);
     let services = job("Services", services);
     let net = job("Network", move || Ok(network(wsus)));
@@ -93,13 +93,18 @@ pub fn collect() -> Snapshot {
     let quick = start + Duration::from_secs(30);
     let mut notes = vec![];
     s.history = agent.get(quick, &mut notes);
-    (s.last_search_ok, s.last_install_ok) = dates.get(quick, &mut notes);
     s.events = events.get(quick, &mut notes);
+    s.last_install_ok = crate::diagnose::last_install(&s.history, &s.events, Utc::now());
+    s.last_search_ok = crate::diagnose::last_search(&searches.get(quick, &mut notes), Utc::now());
+    let ask = s.last_search_ok.is_none().then(|| job("Last successful check", last_search));
     s.services = services.get(quick, &mut notes);
     s.net = net.get(quick, &mut notes);
     s.setup = setup.get(quick, &mut notes);
     s.disk = disk.get(quick, &mut notes);
     s.hw.tpm = tpm.get(quick, &mut notes);
+    if let Some(j) = ask {
+        s.last_search_ok = j.get(quick, &mut notes);
+    }
     s.store = store.get(start + Duration::from_secs(90), &mut notes).unwrap_or(Store::Unknown);
     s.notes = notes;
     s.taken = Utc::now();
@@ -389,20 +394,17 @@ fn tpm() -> Option<u32> {
 }
 
 
-/// Last successful search and install. A separate check because on Windows 11
-/// each of these can take half a minute to answer, which held up the history.
-fn last_success() -> Result<(Option<Time>, Option<Time>), String> {
+/// When Windows last finished a search, from the update agent. Only asked when
+/// the event log does not know: on a Windows 11 test PC it took 35 seconds.
+fn last_search() -> Result<Option<Time>, String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let err = |e: windows::core::Error| format!("{} (0x{:08X})", e.message(), e.code().0 as u32);
         let au = CoCreateInstance::<_, IAutomaticUpdates2>(&AutomaticUpdates, None, CLSCTX_ALL).map_err(err)?;
-        let r = au.Results().map_err(err)?;
         // VT_DATE; the crate has no direct conversion, so read the union.
-        let date = |v: windows::Win32::System::Variant::VARIANT| {
-            let i = &v.Anonymous.Anonymous;
-            if i.vt.0 == 7 { parse::ole_date(i.Anonymous.date) } else { None }
-        };
-        Ok((r.LastSearchSuccessDate().ok().and_then(date), r.LastInstallationSuccessDate().ok().and_then(date)))
+        let v = au.Results().and_then(|r| r.LastSearchSuccessDate()).map_err(err)?;
+        let i = &v.Anonymous.Anonymous;
+        Ok(if i.vt.0 == 7 { parse::ole_date(i.Anonymous.date) } else { None })
     }
 }
 
@@ -440,10 +442,19 @@ fn agent() -> Result<Vec<HistoryEntry>, String> {
 }
 
 fn events() -> Result<Vec<WuEvent>, String> {
-    let q = HSTRING::from("*[System[Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and TimeCreated[timediff(@SystemTime) <= 7776000000]]]");
+    read_log("System", "*[System[Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and TimeCreated[timediff(@SystemTime) <= 7776000000]]]")
+}
+
+/// Finished searches: event 26.
+fn searches() -> Result<Vec<WuEvent>, String> {
+    read_log("Microsoft-Windows-WindowsUpdateClient/Operational", "*[System[(EventID=26)]]")
+}
+
+fn read_log(log: &str, query: &str) -> Result<Vec<WuEvent>, String> {
+    let q = HSTRING::from(query);
     let mut out = vec![];
     unsafe {
-        let rs = EvtQuery(None, &HSTRING::from("System"), &q, (EvtQueryChannelPath.0 | EvtQueryReverseDirection.0) as u32).map_err(|e| e.message())?;
+        let rs = EvtQuery(None, &HSTRING::from(log), &q, (EvtQueryChannelPath.0 | EvtQueryReverseDirection.0) as u32).map_err(|e| e.message())?;
         while out.len() < 600 {
             let mut h = [0isize; 32];
             let mut n = 0;
@@ -475,6 +486,7 @@ fn event(xml: &str) -> Option<WuEvent> {
         id: find("EventID")?.text()?.trim().parse().ok()?,
         title: data("updateTitle").unwrap_or("").to_string(),
         code: data("errorCode").and_then(|c| crate::errors::parse_codes(c).0).unwrap_or(0),
+        service: data("serviceGuid").unwrap_or("").to_lowercase(),
     })
 }
 

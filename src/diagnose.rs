@@ -465,6 +465,25 @@ fn update_key(title: &str) -> String {
     title.trim().to_string()
 }
 
+const STORE: &str = "{855e8a7c-ecb4-4ca3-b045-1dfa50104289}";
+
+/// A Windows Update that says something about the health of updates. Store apps
+/// and Defender definitions keep arriving on PCs where Windows itself is stuck.
+fn counts(title: &str) -> bool {
+    !title.is_empty() && !is_store_app(title) && update_key(title) != "KB2267602"
+}
+
+pub fn last_install(history: &[HistoryEntry], events: &[WuEvent], now: Time) -> Option<Time> {
+    let h = history.iter().filter(|h| h.outcome == Outcome::Succeeded && !h.uninstall && counts(&h.title)).map(|h| h.when);
+    let e = events.iter().filter(|e| e.id == 19 && e.service != STORE && counts(&e.title)).map(|e| e.when);
+    // Dates ahead of the clock were written while it was wrong.
+    h.chain(e).filter(|t| *t <= now).max()
+}
+
+pub fn last_search(events: &[WuEvent], now: Time) -> Option<Time> {
+    events.iter().filter(|e| e.id == 26 && e.service != STORE).map(|e| e.when).filter(|t| *t <= now).max()
+}
+
 struct Failing {
     title: String,
     count: usize,
@@ -1201,14 +1220,14 @@ mod tests {
         let mut s = demo::healthy();
         let when = s.taken - Duration::days(1);
         s.history = vec![HistoryEntry { when, title: "Update (KB5999999)".into(), outcome: Outcome::Failed, code: 0x800F0922, uninstall: false }];
-        s.events = vec![WuEvent { when: when + Duration::seconds(5), id: 20, title: "Update (KB5999999)".into(), code: 0x800F0922 }];
+        s.events = vec![WuEvent { when: when + Duration::seconds(5), id: 20, title: "Update (KB5999999)".into(), code: 0x800F0922, service: String::new() }];
         assert!(diagnose(&s)[0].title.starts_with("Failed once"));
     }
 
     #[test]
     fn install_without_result_is_stalled_unless_restart_is_pending() {
         let mut s = demo::healthy();
-        s.events = vec![WuEvent { when: s.taken - Duration::hours(30), id: 43, title: "Update (KB5999999)".into(), code: 0 }];
+        s.events = vec![WuEvent { when: s.taken - Duration::hours(30), id: 43, title: "Update (KB5999999)".into(), code: 0, service: String::new() }];
         assert_eq!(ids(&s), ["update-stalled"]);
         s.reboot.reasons = vec!["x".into()];
         assert_eq!(ids(&s), ["reboot"]);
@@ -1261,6 +1280,28 @@ mod tests {
         assert_eq!(diagnose(&s).iter().find(|f| f.id == "clock").unwrap().title, "The clock is 7 minutes slow");
         s.net.clock_skew_secs = Some(200);
         assert!(!diagnose(&s).iter().any(|f| f.id == "clock"));
+    }
+
+    #[test]
+    fn store_apps_and_definitions_do_not_count_as_windows_updates() {
+        let now = Utc::now();
+        let ago = |h| now - Duration::hours(h);
+        let ev = |h, id, title: &str, service: &str| WuEvent { when: ago(h), id, title: title.into(), code: 0, service: service.into() };
+        let wu = "{8b24b027-1dee-babb-9a95-3517dfb9c552}";
+        let events = [
+            ev(1, 19, "9NRZT3Q9R3DL-Microsoft.WindowsAppRuntime.2", STORE),
+            ev(2, 19, "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.467.113.0)", wu),
+            ev(3, 20, "2026-12 Cumulative Update (KB5999999)", wu),
+            ev(5, 19, "2024-09 Cumulative Update for Windows 11 (KB5043080)", wu),
+            ev(-9, 19, "2026-11 Cumulative Update (KB5999998)", wu),
+        ];
+        assert_eq!(last_install(&[], &events, now), Some(ago(5)));
+        assert_eq!(last_install(&[], &events[..3], now), None);
+        let h = HistoryEntry { when: ago(4), title: "Update (KB5999997)".into(), outcome: Outcome::Succeeded, code: 0, uninstall: false };
+        assert_eq!(last_install(&[h], &events, now), Some(ago(4)));
+        let searches = [ev(1, 26, "", STORE), ev(6, 26, "", wu), ev(8, 26, "", wu)];
+        assert_eq!(last_search(&searches, now), Some(ago(6)));
+        assert_eq!(last_search(&searches[..1], now), None);
     }
 
     #[test]
