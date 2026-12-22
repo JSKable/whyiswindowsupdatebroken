@@ -91,7 +91,9 @@ pub struct Media {
     pub hash: Hash,
     /// setup.exe carries a signature that Windows trusts.
     pub signed: bool,
-    /// Let Setup fetch the newest updates first.
+    /// Let Setup fetch the newest updates first. Off unless asked for: the
+    /// Setup it fetched in December 2026 (26100.10068) crashed on Windows 10
+    /// with 0xC06D007F, from a 24H2 ISO and from the current 26H2 one.
     pub dynamic: bool,
 }
 
@@ -256,7 +258,7 @@ pub mod tests {
             arm: false,
             hash: Hash::Match("English 64-bit".into()),
             signed: true,
-            dynamic: true,
+            dynamic: false,
         }
     }
     fn stops(s: &Snapshot, m: &Media) -> Vec<String> {

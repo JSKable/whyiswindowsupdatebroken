@@ -491,6 +491,13 @@ struct Failing {
     last: Time,
 }
 
+/// A feature update to the version this PC already runs.
+fn already_on(s: &Snapshot, title: &str) -> bool {
+    let name = if s.os.build >= 22000 { "windows 11, version " } else { "windows 10, version " };
+    let t = title.to_lowercase();
+    is_feature_update(title) && !s.os.version.is_empty() && t.contains(&format!("{name}{}", s.os.version.to_lowercase()))
+}
+
 /// Updates whose most recent attempt failed within 90 days.
 fn failing(s: &Snapshot) -> Vec<Failing> {
     let mut all: Vec<(Time, &str, bool, u32)> = vec![];
@@ -510,7 +517,8 @@ fn failing(s: &Snapshot) -> Vec<Failing> {
     }
     let mut by: BTreeMap<String, Vec<(Time, &str, bool, u32)>> = BTreeMap::new();
     for a in all {
-        if a.1.is_empty() || is_store_app(a.1) {
+        // Windows can log one more failure just after a feature update worked.
+        if a.1.is_empty() || is_store_app(a.1) || already_on(s, a.1) {
             continue;
         }
         by.entry(update_key(a.1)).or_default().push(a);
@@ -965,14 +973,29 @@ fn upgrade(s: &Snapshot, o: &mut Out) {
     }
 
     // Evidence left by Windows Setup
-    if !s.setup.blockers.is_empty() {
+    // Setup marks drivers it leaves behind, even harmless printer drivers from
+    // Microsoft. They only block when Setup stopped at its compatibility check.
+    let stopped = s.setup.last_error.as_ref().is_some_and(|e| e.code == 0xC1900208);
+    let (blockers, left): (Vec<&Blocker>, Vec<&Blocker>) = s.setup.blockers.iter().partition(|b| b.kind != "Driver" || stopped);
+    if !left.is_empty() {
+        let f = o.add(
+            "drivers-left",
+            Kind::Info,
+            format!("Setup will not carry over {} driver{}", left.len(), if left.len() == 1 { "" } else { "s" }),
+            "This does not stop the upgrade. If a device does not work afterwards, install its Windows 11 driver.",
+        );
+        for b in left {
+            f.ev(format!("{}{}", b.name, if b.detail.is_empty() { String::new() } else { format!(" ({})", b.detail) }));
+        }
+    }
+    if !blockers.is_empty() {
         let f = o.add(
             "compat-block",
             Kind::Blocked,
-            format!("Setup found {} item{} blocking the upgrade", s.setup.blockers.len(), if s.setup.blockers.len() == 1 { "" } else { "s" }),
+            format!("Setup found {} item{} blocking the upgrade", blockers.len(), if blockers.len() == 1 { "" } else { "s" }),
             "Uninstall or update each one, restart, then try again. For drivers, remove the package with 'pnputil /delete-driver <inf> /uninstall'.",
         );
-        for b in &s.setup.blockers {
+        for b in blockers {
             f.ev(format!("{}: {}{}", b.kind, b.name, if b.detail.is_empty() { String::new() } else { format!(" ({})", b.detail) }));
         }
         f.up();
@@ -996,7 +1019,8 @@ fn upgrade(s: &Snapshot, o: &mut Out) {
         }
         f.fix(&[Fix::CollectLogs, Fix::ClearSetupLeftovers]).up();
     }
-    if !s.setup.setupdiag.is_empty() {
+    // "NoMatchFound" only says that SetupDiag recognised nothing.
+    if !s.setup.setupdiag.is_empty() && !s.setup.setupdiag.iter().any(|(_, v)| v.trim().eq_ignore_ascii_case("NoMatchFound")) {
         let get = |n: &str| s.setup.setupdiag.iter().find(|(k, v)| k.eq_ignore_ascii_case(n) && !v.trim().is_empty()).map(|x| x.1.clone());
         let what = get("ProfileName").or_else(|| get("FailureData")).unwrap_or_else(|| "see details".into());
         let f = o.add(
@@ -1302,6 +1326,26 @@ mod tests {
         let searches = [ev(1, 26, "", STORE), ev(6, 26, "", wu), ev(8, 26, "", wu)];
         assert_eq!(last_search(&searches, now), Some(ago(6)));
         assert_eq!(last_search(&searches[..1], now), None);
+    }
+
+    #[test]
+    fn leftovers_seen_on_a_real_pc_are_not_problems() {
+        let mut s = demo::healthy();
+        s.os.version = "22H2".into();
+        s.os.build = 19045;
+        let fail = |title: &str| HistoryEntry { when: s.taken - Duration::minutes(30), title: title.into(), outcome: Outcome::Failed, code: 0x80240034, uninstall: false };
+        let (same, next) = (fail("Feature update to Windows 10, version 22H2"), fail("Windows 11, version 22H2"));
+        s.history = vec![same];
+        assert!(failing(&s).is_empty());
+        s.history = vec![next];
+        assert_eq!(failing(&s).len(), 1);
+
+        let mut s = demo::healthy();
+        s.setup.blockers = vec![Blocker { kind: "Driver".into(), name: "oem1.inf".into(), detail: "Microsoft, Printer".into() }];
+        s.setup.setupdiag = vec![("ProfileName".into(), "NoMatchFound".into())];
+        assert_eq!(ids(&s), ["drivers-left"]);
+        s.setup.last_error = Some(SetupError { code: 0xC1900208, extend: None, when: None, file: String::new(), line: String::new() });
+        assert!(ids(&s).contains(&"compat-block") && !ids(&s).contains(&"drivers-left"));
     }
 
     #[test]

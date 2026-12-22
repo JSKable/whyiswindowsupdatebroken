@@ -525,7 +525,7 @@ mod tests {
         let mut s = demo::pinned();
         assert!(Fix::InstallWin11.plan(&s).is_empty());
         s.media = Some(crate::media::tests::good());
-        assert_eq!(Fix::InstallWin11.plan(&s)[0].show(), r"E:\setup.exe /auto upgrade /dynamicupdate enable");
+        assert_eq!(Fix::InstallWin11.plan(&s)[0].show(), r"E:\setup.exe /auto upgrade /dynamicupdate disable");
         s.os.lang = Some("en-GB".into());
         assert!(Fix::InstallWin11.plan(&s).is_empty());
     }

@@ -337,7 +337,7 @@ impl App {
                 });
             }
             let mut dynamic = m.dynamic;
-            if ui.checkbox(&mut dynamic, "Let Setup download the latest updates first").on_hover_text("Leave this off for an ISO that is not the newest: Setup can crash when it updates itself on top of an older one. Also turn it off if Windows Update itself is broken or the connection is slow").changed() {
+            if ui.checkbox(&mut dynamic, "Let Setup download the latest updates first").on_hover_text("Leave this off on Windows 10: in December 2026 the update Setup downloads for itself crashed it (0xC06D007F), even with the newest ISO. Windows Update brings the PC up to date after the upgrade").changed() {
                 if let Some(m) = &mut s.media {
                     m.dynamic = dynamic;
                 }

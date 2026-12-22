@@ -82,8 +82,6 @@ pub fn open_iso(path: &Path, step: &dyn Fn(&str, f32)) -> Result<Media, String> 
     let root = mount(path)?;
     let mut m = open_drive(&root)?;
     m.iso = Some(path.display().to_string());
-    // Setup can crash when it updates itself on top of an ISO older than the current one.
-    m.dynamic = matches!(hash, Hash::Match(_));
     m.hash = hash;
     Ok(m)
 }
@@ -107,7 +105,7 @@ pub fn open_drive(root: &str) -> Result<Media, String> {
     if build < 22000 {
         return Err(format!("This is not Windows 11 media (build {build})"));
     }
-    Ok(Media { iso: None, root: root.into(), lang, build, editions, arm, hash: Hash::NotAnIso, signed: signed(&r.join("setup.exe")), dynamic: true })
+    Ok(Media { iso: None, root: root.into(), lang, build, editions, arm, hash: Hash::NotAnIso, signed: signed(&r.join("setup.exe")), dynamic: false })
 }
 
 fn published_hashes() -> Result<Vec<(String, String)>, String> {
