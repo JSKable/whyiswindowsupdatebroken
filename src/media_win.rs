@@ -82,6 +82,8 @@ pub fn open_iso(path: &Path, step: &dyn Fn(&str, f32)) -> Result<Media, String> 
     let root = mount(path)?;
     let mut m = open_drive(&root)?;
     m.iso = Some(path.display().to_string());
+    // Setup can crash when it updates itself on top of an ISO older than the current one.
+    m.dynamic = matches!(hash, Hash::Match(_));
     m.hash = hash;
     Ok(m)
 }

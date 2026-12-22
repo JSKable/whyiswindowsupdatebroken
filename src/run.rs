@@ -95,7 +95,9 @@ impl Lines {
             let t = Self::text(&self.buf[..i * w], w);
             self.buf.drain(..end * w);
             if !t.is_empty() {
-                out.push((t, !newline));
+                // With its output redirected, DISM ends every step of its bar with a line feed.
+                let bar = t.starts_with('[') && t.contains('%');
+                out.push((t, !newline || bar));
             }
         }
         out
@@ -201,6 +203,7 @@ mod imp {
             Act::RemoveSetupFolder(p) => remove_setup(Path::new(p), out),
             Act::CleanHosts => clean_hosts(out).map_err(io),
             Act::CollectLogs => collect(snap, out).map_err(io),
+            Act::AddLanguage(l) => add_language(l, out),
             Act::StartSetup(root, a) => {
                 if win::setup_running() {
                     return Err("Windows Setup is already running".into());
@@ -255,6 +258,31 @@ mod imp {
             let u = code as u32;
             Err(if u > 0x8000_0000 { format!("{p} ended with {}", crate::errors::describe(u)) } else { format!("{p} ended with code {code}") })
         }
+    }
+
+    fn add_language(tag: &str, out: &Out) -> Result<(), String> {
+        let (from, to) = crate::langpack::range(tag).ok_or_else(|| format!("There is no Windows 10 language pack for {tag}"))?;
+        let want = to - from + 1;
+        let f = backup_dir().map_err(|e| e.to_string())?.join(format!("language-{tag}.cab"));
+        let path = f.to_string_lossy().into_owned();
+        out.send(Msg::Line(format!("Downloading {} MB from {}", want >> 20, crate::langpack::ISO)));
+        let r = format!("{from}-{to}");
+        let args = ["-sSf", "--retry", "3", "--connect-timeout", "20", "--max-time", "1800", "--proto", "=https", "--max-filesize", &(want + 1).to_string(), "-r", &r, "-o", &path, crate::langpack::ISO]
+            .map(String::from);
+        let done = command("curl.exe", &args, &[], out).and_then(|()| {
+            let got = fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
+            if got != want {
+                Err(format!("The download is incomplete ({got} of {want} bytes)"))
+            } else if !crate::media_win::signed(&f) {
+                Err("The downloaded file is not signed by a trusted publisher, so it was not installed".into())
+            } else {
+                out.send(Msg::Line("Signature checked. Installing, which can take several minutes.".into()));
+                // 3010: installed, needs a restart.
+                command("dism.exe", &["/online".into(), "/norestart".into(), "/add-package".into(), format!("/packagepath:{path}")], &[3010], out)
+            }
+        });
+        let _ = fs::remove_file(&f);
+        done
     }
 
     fn remove_setup(p: &Path, out: &Out) -> Result<(), String> {
@@ -412,7 +440,7 @@ mod tests {
         let mut l = Lines::default();
         let mut got = l.push(b"Version 10\r\n\r\n[==  20%]\r");
         got.extend(l.push(b"[==== 40%]\r\nDone\r\n"));
-        let want = [("Version 10", false), ("[==  20%]", true), ("[==== 40%]", false), ("Done", false)];
+        let want = [("Version 10", false), ("[==  20%]", true), ("[==== 40%]", true), ("Done", false)];
         assert_eq!(got, want.map(|(a, b)| (a.to_string(), b)));
     }
 

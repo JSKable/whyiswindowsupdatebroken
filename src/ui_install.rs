@@ -29,6 +29,8 @@ pub struct State {
     error: Option<String>,
     looked: Option<Instant>,
     setup: Option<(u32, Option<i64>)>,
+    /// Setup was running and then closed, with this PC still on the old version.
+    ended: bool,
     tx: std::sync::mpsc::Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -48,6 +50,7 @@ impl Default for State {
             error: None,
             looked: None,
             setup: None,
+            ended: false,
             tx,
             rx,
         }
@@ -94,7 +97,7 @@ impl State {
 
 impl App {
     pub fn poll_install(&mut self, ctx: &egui::Context) {
-        let mut ready = None;
+        let (mut ready, mut ended) = (None, false);
         while let Ok(m) = self.install.rx.try_recv() {
             let st = &mut self.install;
             match m {
@@ -111,7 +114,13 @@ impl App {
                     ready = p.or(ready);
                 }
                 Msg::Step(t, f) => st.busy = Some((t, f)),
-                Msg::Setup(p) => st.setup = p,
+                Msg::Setup(p) => {
+                    if st.setup.is_some() != p.is_some() {
+                        st.ended = p.is_none();
+                        ended |= st.ended;
+                    }
+                    st.setup = p;
+                }
                 Msg::Ready(r) => {
                     st.busy = None;
                     match r {
@@ -129,6 +138,9 @@ impl App {
         }
         if let Some(p) = ready {
             self.install.open_iso(ctx, p);
+        }
+        if ended {
+            self.rescan(ctx);
         }
         // Look for media and Setup progress every few seconds, only while this page is open.
         if self.page == Page::Install && self.source == Source::Live && !self.install.looking && self.install.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
@@ -159,9 +171,18 @@ impl App {
                 ui.add(bar(pct as f32 / 100.0, c.accent));
                 match quiet {
                     Some(m) if m >= 90 => ui.label(RichText::new(format!("Nothing written to the Setup log for {m} minutes. It has probably stalled.")).color(c.red)),
-                    Some(m) => ui.label(RichText::new(format!("Last activity {m} minutes ago")).color(c.dim)),
+                    Some(0) => ui.label(RichText::new("Last activity just now").color(c.dim)),
+                    Some(m) => ui.label(RichText::new(format!("Last activity {m} minute{} ago", if m == 1 { "" } else { "s" })).color(c.dim)),
                     None => ui.label(RichText::new("No log yet").color(c.dim)),
                 };
+            });
+        }
+        if self.install.ended {
+            let c = colors(ui);
+            let fail = self.data.as_ref().and_then(|(_, f, _)| f.iter().find(|x| x.id == "setup-fail")).map(|x| format!("{}. {}", x.title, x.detail));
+            card(ui, |ui| {
+                ui.label(RichText::new("Windows Setup has closed").font(semibold(16.0)).color(c.red));
+                ui.add(egui::Label::new(fail.unwrap_or_else(|| "This PC was not upgraded. No failure code was found in the Setup logs, which is normal if someone closed it.".into())).wrap());
             });
         }
         self.get_iso(ui);
@@ -233,7 +254,7 @@ impl App {
                 });
                 if st.waiting {
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(16.0));
+                        crate::ui::spinner(ui, 16.0);
                         ui.label("Waiting for the download to finish. If you save it somewhere else, use Choose an ISO.");
                     });
                 }
@@ -267,13 +288,14 @@ impl App {
     fn language(&self, ui: &mut Ui, want: &mut Option<Fix>) {
         let Some((s, ..)) = &self.data else { return };
         let to = fixes::target_lang(s);
-        let same = s.os.lang.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(to));
+        let set = s.os.lang.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(to));
+        let same = set && !s.os.lang_waiting();
         step(ui, "2", "Match the language", same, |ui| {
             let c = colors(ui);
             let now = s.os.lang.as_deref().map(media::lang_name).unwrap_or("not known".into());
             let other = if s.media.is_some() { "ISO" } else { "ISO you should download" };
             egui::Grid::new("lang").spacing([18.0, 6.0]).show(ui, |ui| {
-                ui.label(RichText::new("Windows was installed as").color(c.dim));
+                ui.label(RichText::new("Windows is set to").color(c.dim));
                 ui.label(now);
                 ui.end_row();
                 ui.label(RichText::new(other).color(c.dim));
@@ -282,6 +304,11 @@ impl App {
             });
             if same {
                 ui.label(RichText::new("These match, so Setup can keep apps.").color(c.green));
+            } else if set {
+                ui.add(egui::Label::new("Changed. Restart so that Windows Setup sees it, then come back here.").wrap());
+                if primary(ui, "Restart the PC").clicked() {
+                    *want = Some(Fix::Restart);
+                }
             } else {
                 ui.add(egui::Label::new("Setup only keeps apps when these are the same.").wrap());
                 if primary(ui, &format!("Change Windows to {to}")).clicked() {
@@ -310,7 +337,7 @@ impl App {
                 });
             }
             let mut dynamic = m.dynamic;
-            if ui.checkbox(&mut dynamic, "Let Setup download the latest updates first").on_hover_text("Turn this off if Windows Update itself is broken or the connection is slow").changed() {
+            if ui.checkbox(&mut dynamic, "Let Setup download the latest updates first").on_hover_text("Leave this off for an ISO that is not the newest: Setup can crash when it updates itself on top of an older one. Also turn it off if Windows Update itself is broken or the connection is slow").changed() {
                 if let Some(m) = &mut s.media {
                     m.dynamic = dynamic;
                 }

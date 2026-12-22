@@ -81,17 +81,25 @@ pub struct Os {
     pub server: bool,
     pub uptime_secs: u64,
     pub fast_startup: bool,
-    /// System default UI language: the one Windows Setup compares with its media.
+    /// System default UI language in the registry. Windows only reads it while starting.
     pub lang: Option<String>,
+    /// The one in force since the last start: what Windows Setup compares with its media.
+    pub lang_active: Option<String>,
     /// The system locale value next to it, as stored ("0409").
     pub nls_default: Option<String>,
     /// Fully installed display languages.
     pub ui_langs: Vec<String>,
     /// (InstallLanguage, Default) from before this tool changed them, while that change is in force.
     pub lang_before: Option<(String, String)>,
+    /// This tool changed the language, and Windows has been upgraded since, so that change is not undone.
+    pub lang_upgraded: bool,
 }
 
 impl Os {
+    /// The language was changed and Windows has not been restarted since.
+    pub fn lang_waiting(&self) -> bool {
+        matches!((&self.lang, &self.lang_active), (Some(a), Some(b)) if !a.eq_ignore_ascii_case(b))
+    }
     pub fn is_win11(&self) -> bool {
         self.build >= 22000 && !self.server
     }

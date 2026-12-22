@@ -195,7 +195,7 @@ impl App {
         self.data = Some((s, f, v));
     }
 
-    fn rescan(&mut self, ctx: &egui::Context) {
+    pub fn rescan(&mut self, ctx: &egui::Context) {
         if self.source != Source::Live || self.scan.is_some() {
             return;
         }
@@ -230,7 +230,7 @@ impl App {
                     self.scan = None;
                     self.say("The scan stopped unexpectedly. Try Rescan.");
                 }
-                Err(_) => ctx.request_repaint_after_secs(0.1),
+                Err(_) => ctx.request_repaint_after_secs(1.0),
             }
         }
         self.poll_install(ctx);
@@ -615,7 +615,7 @@ impl App {
         ui.add_space(150.0);
         ui.vertical_centered(|ui| {
             if let Some((_, t)) = &self.scan {
-                ui.add(egui::Spinner::new().size(34.0));
+                spinner(ui, 34.0);
                 ui.add_space(8.0);
                 ui.label(RichText::new("Checking Windows Update").font(semibold(18.0)));
                 dim(ui, if t.elapsed().as_secs() < 12 { "Services, policies, history, logs and network" } else { "Still going. Damaged PCs can take up to 90 seconds." });
@@ -786,7 +786,7 @@ impl App {
         let Some((s, ..)) = &self.data else { return };
         heading(ui, "History", "What Windows Update recorded, newest first.");
         if s.history.is_empty() {
-            card(ui, |ui| ui.label("The history is empty. That is normal after a reset of the Windows Update components."));
+            card(ui, |ui| ui.label("The history is empty. That is normal on a new install or after a reset of the Windows Update components."));
             return;
         }
         let only = ui.make_persistent_id("only-failed");
@@ -970,6 +970,17 @@ impl App {
                 }
             });
         });
+        // The dialog is centred using its size in the frame before. Draw until that settles,
+        // or the buttons move when the mouse does.
+        let (id, rect) = (egui::Id::unique("confirm-rect"), m.response.rect);
+        let before = ctx.data_mut(|d| {
+            let r = d.get_temp::<egui::Rect>(id);
+            d.insert_temp(id, rect);
+            r
+        });
+        if before != Some(rect) {
+            ctx.request_repaint();
+        }
         if go {
             self.begin(fix, ctx);
         }
@@ -1009,13 +1020,15 @@ impl App {
         ui.horizontal(|ui| {
             match log.result {
                 None => {
-                    ui.add(egui::Spinner::new().size(18.0));
+                    spinner(ui, 18.0);
                 }
                 Some(true) => mark(ui, None, 18.0),
                 Some(false) => mark(ui, Some(Kind::Broken), 18.0),
             }
             let state = match log.result {
                 None => "running",
+                // The fix only opens Setup. The upgrade itself has barely begun.
+                Some(true) if log.fix == Fix::InstallWin11 => "Windows Setup started",
                 Some(true) => "finished",
                 Some(false) => "did not finish",
             };
@@ -1062,4 +1075,26 @@ pub fn link(ui: &mut Ui, text: &str, url: &str) {
         #[cfg(windows)]
         crate::win::open(url);
     }
+}
+
+/// Set when Windows draws the window in software (no graphics driver, a VM or
+/// remote session). Each frame then costs a large share of the processor.
+pub static SOFTWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ten steps a second, or one in software drawing. The egui spinner redraws at
+/// full speed, which on PCs without a graphics driver takes the processor away
+/// from the scan itself: at ten a second it still used two to three cores.
+pub fn spinner(ui: &mut Ui, size: f32) {
+    let rate = if SOFTWARE.load(std::sync::atomic::Ordering::Relaxed) { 1.0 } else { 10.0 };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let step = (ui.input(|i| i.time) * rate) as i64 % 10;
+    let r = size / 2.0 - 2.0;
+    let pts = (0..=12)
+        .map(|n| {
+            let a = (step as f32 / 10.0 + n as f32 / 12.0 * 0.7) * std::f32::consts::TAU;
+            rect.center() + r * egui::vec2(a.cos(), a.sin())
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(size / 11.0, ui.visuals().strong_text_color())));
+    ui.ctx().request_repaint_after_secs(1.0 / rate as f32);
 }

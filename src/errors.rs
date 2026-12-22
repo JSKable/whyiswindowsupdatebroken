@@ -116,6 +116,7 @@ pub static KNOWN: &[Known] = known! {
     0x80070057 "E_INVALIDARG" "A parameter was invalid, often from damaged update state." "Reset the Windows Update components, then repair the component store." STORE_RESET;
     0x80004005 "E_FAIL" "An unspecified failure." "CBS.log has the real cause." STORE;
     0x800707E7 "(profile migration)" "A user profile or file could not be migrated during the upgrade." "Look for broken user profiles on the Windows 11 page." SETUP;
+    0xC06D007F "Setup crashed" "Windows Setup crashed because two of its own files are from different versions." "This happens when Setup updates itself on top of an older ISO. Start it again with 'Let Setup download the latest updates first' turned off, or use a newer ISO." SETUP;
     0x8007001F "ERROR_GEN_FAILURE" "A device or the migration step failed during the upgrade." "The extend code shows the phase. Update drivers and check user profiles." SETUP;
 };
 

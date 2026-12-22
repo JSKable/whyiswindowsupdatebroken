@@ -176,10 +176,13 @@ pub fn preflight(s: &Snapshot, findings: &[Finding], m: &Media) -> Vec<Check> {
     let mut add = |level, text: String| v.push(Check { level, text });
 
     match (&m.lang, &s.os.lang) {
+        (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) && s.os.lang_waiting() => {
+            add(Level::Stop, format!("Windows is set to {} but has not restarted since. Setup still sees the old language until then.", lang_name(a)))
+        }
         (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => add(Level::Ok, format!("Languages match: {}", lang_name(a))),
         (Some(a), Some(b)) => add(Level::Stop, format!("The ISO is {} but Windows was installed as {}. Setup will not keep apps until they match.", lang_name(a), lang_name(b))),
         (Some(a), None) => add(Level::Warn, format!("The ISO is {}. The language of Windows could not be read.", lang_name(a))),
-        _ => add(Level::Warn, "The language of the ISO could not be read. If it differs from Windows, Setup will stop.".into()),
+        _ => add(Level::Warn, "The language of the ISO could not be read. If it differs from Windows, Setup cannot keep the apps.".into()),
     }
     let arm_pc = s.os.arch.eq_ignore_ascii_case("ARM64");
     if m.arm != arm_pc {
@@ -274,6 +277,7 @@ pub mod tests {
             stops(&s, &m).len()
         };
         assert_eq!(t(&|s, _| s.os.lang = Some("en-GB".into())), 1);
+        assert_eq!(t(&|s, _| s.os.lang_active = Some("en-GB".into())), 1);
         assert_eq!(t(&|_, m| m.build = 19041), 1);
         assert_eq!(t(&|s, _| s.os.edition = "Enterprise".into()), 1);
         assert_eq!(t(&|_, m| m.arm = true), 1);

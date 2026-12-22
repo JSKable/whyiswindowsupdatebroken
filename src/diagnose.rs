@@ -779,12 +779,22 @@ fn network(s: &Snapshot, o: &mut Out) {
         o.add(
             "clock",
             if k.abs() > DAY { Kind::Broken } else { Kind::Warning },
-            format!("The clock is {} {}", span(k.abs()), if k > 0 { "fast" } else { "slow" }),
+            format!("The clock is {} {}", span(nearest(k.abs())), if k > 0 { "fast" } else { "slow" }),
             "Secure connections to the update servers fail when the clock is wrong. If it keeps drifting, replace the CMOS battery.",
         )
         .ev("Compared with the time reported by a Microsoft server")
         .fix(&[Fix::SyncTime]);
     }
+}
+
+/// To the nearest unit `span` shows: 10 h 59 min is "11 hours", not "10".
+fn nearest(secs: i64) -> i64 {
+    let unit = match secs {
+        s if s < 3600 => 60,
+        s if s < 172800 => 3600,
+        _ => 86400,
+    };
+    (secs + unit / 2) / unit * unit
 }
 
 fn version(s: &Snapshot, o: &mut Out) {
@@ -1239,6 +1249,18 @@ mod tests {
         let mut s = demo::healthy();
         s.notes.push("x".into());
         assert!(verdict(&s, &[]).detail.contains("could not be completed"));
+    }
+
+    #[test]
+    fn clock_error_is_rounded_to_the_nearest_hour() {
+        let mut s = demo::healthy();
+        s.net.clock_skew_secs = Some(39597); // 10 h 59 min, measured on the test PC
+        let f = diagnose(&s);
+        assert_eq!(f.iter().find(|f| f.id == "clock").unwrap().title, "The clock is 11 hours fast");
+        s.net.clock_skew_secs = Some(-400);
+        assert_eq!(diagnose(&s).iter().find(|f| f.id == "clock").unwrap().title, "The clock is 7 minutes slow");
+        s.net.clock_skew_secs = Some(200);
+        assert!(!diagnose(&s).iter().any(|f| f.id == "clock"));
     }
 
     #[test]

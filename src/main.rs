@@ -6,6 +6,7 @@ mod demo;
 mod diagnose;
 mod errors;
 mod fixes;
+mod langpack;
 mod media;
 #[cfg(windows)]
 mod media_win;
@@ -125,27 +126,77 @@ fn catch_crashes(may_retry: bool) {
     }));
 }
 
+/// Window size and position in points, kept clear of the taskbar on small screens.
+fn fit(work: [f32; 4]) -> ([f32; 2], [f32; 2]) {
+    let [x, y, w, h] = work;
+    // The title bar and borders come on top of the size asked for.
+    let size = [1120f32.min(w - 16.0), 780f32.min(h - 40.0)];
+    (size, [x + (w - size[0] - 16.0) / 2.0, y + (h - size[1] - 40.0) / 2.0])
+}
+
+#[cfg(windows)]
+fn placement() -> ([f32; 2], Option<[f32; 2]>) {
+    use windows::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
+    let mut r = windows::Win32::Foundation::RECT::default();
+    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&raw mut r).cast()), Default::default()) }.is_ok();
+    let k = unsafe { GetDpiForSystem() }.max(96) as f32 / 96.0;
+    let [w, h] = [(r.right - r.left) as f32 / k, (r.bottom - r.top) as f32 / k];
+    if !ok || w < 400.0 || h < 300.0 {
+        return ([1120.0, 780.0], None);
+    }
+    let (size, at) = fit([r.left as f32 / k, r.top as f32 / k, w, h]);
+    (size, Some(at))
+}
+
+#[cfg(not(windows))]
+fn placement() -> ([f32; 2], Option<[f32; 2]>) {
+    ([1120.0, 780.0], None)
+}
+
 fn window(renderer: Option<&str>, source: ui::Source, snap: Option<Snapshot>, page: ui::Page) -> Result<(), String> {
     let gl = renderer == Some("opengl");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).ok();
-    let mut viewport = egui::ViewportBuilder::default().with_title("Why is Windows Update broken?").with_inner_size([1120.0, 780.0]).with_min_inner_size([860.0, 560.0]);
+    let (size, at) = placement();
+    let mut viewport = egui::ViewportBuilder::default().with_title("Why is Windows Update broken?").with_inner_size(size).with_min_inner_size([size[0].min(860.0), size[1].min(560.0)]);
+    if let Some(at) = at {
+        viewport = viewport.with_position(at);
+    }
     if let Some(i) = icon {
         viewport = viewport.with_icon(i);
     }
     let options = eframe::NativeOptions {
         viewport,
-        centered: true,
+        centered: at.is_none(),
         renderer: if gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         ..Default::default()
     };
     catch_crashes(renderer.is_none());
-    let r = eframe::run_native("whyiswindowsupdatebroken", options, Box::new(move |cc| Ok(Box::new(ui::App::new(&cc.egui_ctx, source, snap, page)))));
+    let r = eframe::run_native("whyiswindowsupdatebroken", options, Box::new(move |cc| {
+        ui::SOFTWARE.store(software(cc), std::sync::atomic::Ordering::Relaxed);
+        Ok(Box::new(ui::App::new(&cc.egui_ctx, source, snap, page)))
+    }));
     match r {
         Ok(()) => Ok(()),
         // No usable DirectX 12: start over with OpenGL, unless the user chose the renderer.
         Err(_) if renderer.is_none() => relaunch_opengl(),
         Err(e) => Err(format!("No window could be opened: {e}\n\nUse --report FILE.txt to get the results without one.")),
     }
+}
+
+/// Whether the window is drawn by the processor: WARP for DirectX 12, or
+/// Microsoft's GDI renderer for OpenGL.
+fn software(cc: &eframe::CreationContext) -> bool {
+    if let Some(r) = &cc.wgpu_render_state {
+        let i = r.adapter.get_info();
+        return i.device_type == eframe::wgpu::DeviceType::Cpu || i.name.contains("Basic Render");
+    }
+    if let Some(gl) = &cc.gl {
+        use eframe::glow::HasContext;
+        let name = unsafe { gl.get_parameter_string(eframe::glow::RENDERER) };
+        return name.contains("GDI Generic") || name.contains("llvmpipe") || name.contains("Basic Render");
+    }
+    false
 }
 
 fn headless(path: &str, demo: Option<&str>) -> Result<(), String> {
@@ -175,4 +226,20 @@ fn message(t: &str) {
 #[cfg(not(windows))]
 fn message(t: &str) {
     eprintln!("{t}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn window_fits_the_work_area() {
+        // 1280x800 and 1366x768 with a 40 pixel taskbar, 1080p, and a taskbar on the left.
+        for w in [[0.0, 0.0, 1280.0, 760.0], [0.0, 0.0, 1366.0, 728.0], [0.0, 0.0, 1920.0, 1040.0], [62.0, 0.0, 1218.0, 800.0]] {
+            let (s, p) = fit(w);
+            assert!(p[0] >= w[0] && p[1] >= w[1], "{w:?} {p:?}");
+            assert!(p[0] + s[0] + 16.0 <= w[0] + w[2] && p[1] + s[1] + 40.0 <= w[1] + w[3], "{w:?} {s:?}");
+        }
+        assert_eq!(fit([0.0, 0.0, 1920.0, 1040.0]).0, [1120.0, 780.0]);
+    }
 }

@@ -68,7 +68,8 @@ pub fn collect() -> Snapshot {
     let policies = policies();
     let wsus = policies.iter().find(|p| p.name.eq_ignore_ascii_case("WUServer")).map(|p| p.value.clone());
 
-    let agent = job("Windows Update agent", agent);
+    let agent = job("Windows Update history", agent);
+    let dates = job("Last check and install dates", last_success);
     let events = job("Windows Update event log", events);
     let services = job("Services", services);
     let net = job("Network", move || Ok(network(wsus)));
@@ -91,7 +92,8 @@ pub fn collect() -> Snapshot {
 
     let quick = start + Duration::from_secs(30);
     let mut notes = vec![];
-    (s.history, s.last_search_ok, s.last_install_ok) = agent.get(quick, &mut notes);
+    s.history = agent.get(quick, &mut notes);
+    (s.last_search_ok, s.last_install_ok) = dates.get(quick, &mut notes);
     s.events = events.get(quick, &mut notes);
     s.services = services.get(quick, &mut notes);
     s.net = net.get(quick, &mut notes);
@@ -201,7 +203,9 @@ pub fn setup_progress() -> Option<(u32, Option<i64>)> {
     if !setup_running() {
         return None;
     }
-    let quiet = setup_log_dirs().iter().filter_map(|d| modified(&d.join("setupact.log"))).max().map(|t| (Utc::now() - t).num_minutes());
+    // An old log can carry a date in the future if the clock was wrong back then.
+    let now = Utc::now();
+    let quiet = setup_log_dirs().iter().filter_map(|d| modified(&d.join("setupact.log"))).map(|t| (now - t).num_minutes()).filter(|m| *m >= 0).min();
     Some((val(r"SYSTEM\Setup\MoSetup\Volatile", "SetupProgress").unwrap_or(0), quiet))
 }
 
@@ -219,9 +223,11 @@ fn os() -> Os {
         server: g("InstallationType").to_lowercase().starts_with("server"),
         uptime_secs: unsafe { GetTickCount64() } / 1000,
         lang: val::<String>(NLS, "InstallLanguage").and_then(|l| crate::media::tag_of(&l)).map(String::from),
+        lang_active: crate::media::tag_of(&format!("{:04x}", unsafe { windows::Win32::Globalization::GetSystemDefaultUILanguage() })).map(String::from),
         ui_langs: key(r"SYSTEM\CurrentControlSet\Control\MUI\UILanguages").map(|k| k.enum_keys().flatten().collect()).unwrap_or_default(),
         nls_default: val::<String>(NLS, "Default").filter(|d| d.len() == 4 && d.bytes().all(|c| c.is_ascii_hexdigit())),
         lang_before: lang_before(),
+        lang_upgraded: val::<String>(r"SOFTWARE\WhyIsWindowsUpdateBroken", "LanguageBuild").is_some_and(|b| Some(b) != val::<String>(CV, "CurrentBuildNumber")),
         fast_startup: val::<u32>(r"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled") == Some(1),
     }
 }
@@ -382,24 +388,28 @@ fn tpm() -> Option<u32> {
     }
 }
 
-type Agent = (Vec<HistoryEntry>, Option<Time>, Option<Time>);
 
-fn agent() -> Result<Agent, String> {
+/// Last successful search and install. A separate check because on Windows 11
+/// each of these can take half a minute to answer, which held up the history.
+fn last_success() -> Result<(Option<Time>, Option<Time>), String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let err = |e: windows::core::Error| format!("{} (0x{:08X})", e.message(), e.code().0 as u32);
-        let (mut search, mut install) = (None, None);
-        if let Ok(au) = CoCreateInstance::<_, IAutomaticUpdates2>(&AutomaticUpdates, None, CLSCTX_ALL) {
-            if let Ok(r) = au.Results() {
-                // VT_DATE; the crate has no direct conversion, so read the union.
-                let date = |v: windows::Win32::System::Variant::VARIANT| {
-                    let i = &v.Anonymous.Anonymous;
-                    if i.vt.0 == 7 { parse::ole_date(i.Anonymous.date) } else { None }
-                };
-                search = r.LastSearchSuccessDate().ok().and_then(date);
-                install = r.LastInstallationSuccessDate().ok().and_then(date);
-            }
-        }
+        let au = CoCreateInstance::<_, IAutomaticUpdates2>(&AutomaticUpdates, None, CLSCTX_ALL).map_err(err)?;
+        let r = au.Results().map_err(err)?;
+        // VT_DATE; the crate has no direct conversion, so read the union.
+        let date = |v: windows::Win32::System::Variant::VARIANT| {
+            let i = &v.Anonymous.Anonymous;
+            if i.vt.0 == 7 { parse::ole_date(i.Anonymous.date) } else { None }
+        };
+        Ok((r.LastSearchSuccessDate().ok().and_then(date), r.LastInstallationSuccessDate().ok().and_then(date)))
+    }
+}
+
+fn agent() -> Result<Vec<HistoryEntry>, String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let err = |e: windows::core::Error| format!("{} (0x{:08X})", e.message(), e.code().0 as u32);
         let session: IUpdateSession = CoCreateInstance(&UpdateSession, None, CLSCTX_ALL).map_err(err)?;
         let searcher = session.CreateUpdateSearcher().map_err(err)?;
         let n = searcher.GetTotalHistoryCount().map_err(err)?.min(300);
@@ -425,7 +435,7 @@ fn agent() -> Result<Agent, String> {
                 });
             }
         }
-        Ok((v, search, install))
+        Ok(v)
     }
 }
 
@@ -629,18 +639,16 @@ fn network(wsus: Option<String>) -> Net {
         .map(|(h, p)| (h, std::thread::spawn(move || connect(h, p).is_some())))
         .collect();
     let wsus = wsus.and_then(|u| parse::host_port(&u)).map(|(h, p)| std::thread::spawn(move || connect(&h, p).is_some()));
+    // Windows' own connection test first: it may be cached for 30 seconds at most.
     let skew = std::thread::spawn(|| {
-        let mut c = connect("download.windowsupdate.com", 80)?;
-        c.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-        c.write_all(b"HEAD / HTTP/1.1\r\nHost: download.windowsupdate.com\r\nConnection: close\r\n\r\n").ok()?;
-        let mut b = vec![];
-        let _ = c.take(8192).read_to_end(&mut b);
-        // A cache in between may return an old Date with an Age header; do not trust that.
-        let t = String::from_utf8_lossy(&b).into_owned();
-        if t.lines().any(|l| l.to_lowercase().starts_with("age:")) {
-            return None;
-        }
-        Some((Utc::now() - parse::http_date(&t)?).num_seconds())
+        [("www.msftconnecttest.com", "/connecttest.txt"), ("download.windowsupdate.com", "/")].into_iter().find_map(|(host, path)| {
+            let mut c = connect(host, 80)?;
+            c.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+            c.write_all(format!("HEAD {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+            let mut b = vec![];
+            let _ = c.take(8192).read_to_end(&mut b);
+            parse::clock_skew(&String::from_utf8_lossy(&b), Utc::now())
+        })
     });
     Net {
         endpoints: hosts.into_iter().map(|(h, t)| (h.to_string(), t.join().unwrap_or(false))).collect(),

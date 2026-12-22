@@ -60,6 +60,14 @@ pub fn last_setup_error(text: &str) -> Option<(u32, Option<u32>, String)> {
             continue;
         }
         let t = hex_tokens(line);
+        // Setup itself crashed or gave up. The second line is in BlueBox.log, which stays when Windows
+        // deletes the setup folder. 0x800704C7 is someone pressing Cancel.
+        if line.contains("Exception (code 0x") && line.contains("FatalError") || line.contains("SetupHost process returned: [0x") {
+            if let Some(c) = t.iter().copied().find(|c| c >> 31 == 1 && *c != 0x800704C7) {
+                best = Some((c, None, line.trim().chars().take(300).collect()));
+                continue;
+            }
+        }
         let extend = t.iter().copied().find(is_extend);
         let code = t.iter().copied().find(|c| c >> 16 == 0xC190 && *c != 0xC1900210).or_else(|| {
             extend.and_then(|_| t.iter().copied().find(|c| matches!(c >> 16, 0x8007 | 0x800F | 0x8024 | 0x8000)))
@@ -176,9 +184,22 @@ pub fn host_port(url: &str) -> Option<(String, u16)> {
     (!h.is_empty()).then(|| (h.trim_matches(['[', ']']).to_string(), p))
 }
 
+fn header<'a>(response: &'a str, name: &str) -> Option<&'a str> {
+    let n = name.len();
+    response.lines().find(|l| l.get(..n).is_some_and(|p| p.eq_ignore_ascii_case(name)) && l[n..].starts_with(':')).map(|l| l[n + 1..].trim())
+}
+
 pub fn http_date(response: &str) -> Option<DateTime<Utc>> {
-    let l = response.lines().find(|l| l.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("date:")))?;
-    DateTime::parse_from_rfc2822(l[5..].trim()).ok().map(|d| d.to_utc())
+    DateTime::parse_from_rfc2822(header(response, "date")?).ok().map(|d| d.to_utc())
+}
+
+/// Seconds this PC's clock is ahead of a web server's. A reply a cache has kept
+/// for more than a minute may carry an old Date, so it is not used.
+pub fn clock_skew(response: &str, now: DateTime<Utc>) -> Option<i64> {
+    if header(response, "age").is_some_and(|a| a.parse::<u64>().map_or(true, |a| a > 60)) {
+        return None;
+    }
+    Some((now - http_date(response)?).num_seconds())
 }
 
 #[cfg(test)]
@@ -195,6 +216,14 @@ mod tests {
         assert_eq!((c, x), (0xC1900101, Some(0x20017)));
         assert!(l.contains("Reporting"));
         assert!(last_setup_error("Error 0x80070002").is_none());
+        let crash = "2026-12-22 05:37:48, FatalError            SP             Exception code: 0xc06d007f[gle=0x0000007f]\n\
+                     2026-12-22 05:38:30, FatalError [0x090001] PANTHR     Exception (code 0xC06D007F: <unknown>) occurred at 0x00007FF804514F99 in C:\\Windows\\System32\\KERNELBASE.dll";
+        assert_eq!(last_setup_error(crash).unwrap().0, 0xC06D007F);
+        let blue = "2026-12-22 05:38:55: SetupHost process returned: [0xC06D007F], but SetupHostResult registry key was missing.\n\
+                    2026-12-22 05:38:55: wWinMain: Error = 0xC06D007F";
+        assert_eq!(last_setup_error(blue).unwrap().0, 0xC06D007F);
+        assert!(last_setup_error("SetupHost process returned: [0x800704C7]").is_none());
+        assert!(last_setup_error("SetupHost process returned: [0x00000000]").is_none());
         assert_eq!(last_setup_error("x 0x8007001F - 0x0003000D").unwrap().1, Some(0x3000D));
     }
 
@@ -216,6 +245,14 @@ mod tests {
         assert_eq!(filetime(116444736000000000).unwrap().timestamp(), 0);
         assert!(iso("2026-12-20T01:02:03Z").is_some() && iso("").is_none());
         assert!(http_date("HTTP/1.1 200 OK\r\nDate: Sun, 20 Dec 2026 10:00:00 GMT\r\n").is_some());
+        // Replies seen through a caching proxy and from Windows' connection test.
+        let now = DateTime::parse_from_rfc3339("2026-12-22T12:05:46Z").unwrap().to_utc();
+        let cached = "HTTP/1.1 200 OK\r\nServer: nginx\r\nDate: Tue, 22 Dec 2026 01:06:04 GMT\r\nAge: 3169\r\n";
+        let fresh = "HTTP/1.1 200 OK\r\nDate: Tue, 22 Dec 2026 01:05:46 GMT\r\nCache-Control: max-age=30, must-revalidate\r\n";
+        assert_eq!(clock_skew(cached, now), None);
+        assert_eq!(clock_skew(fresh, now), Some(11 * 3600));
+        assert_eq!(clock_skew(&fresh.replace("Cache-Control", "Age: 12\r\nX"), now), Some(11 * 3600));
+        assert_eq!(clock_skew("HTTP/1.1 200 OK\r\nDated: x\r\n", now), None);
     }
 
     #[test]
