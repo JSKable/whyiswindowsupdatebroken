@@ -232,10 +232,10 @@ pub fn preflight(s: &Snapshot, findings: &[Finding], m: &Media) -> Vec<Check> {
             }
         }
     }
-    for id in ["store", "esp", "winre", "profiles", "relocated", "disk"] {
+    for id in ["portable-os", "os-removable", "store", "esp", "winre", "profiles", "relocated", "disk"] {
         for f in findings.iter().filter(|f| f.id == id) {
             // Setup needs working space; everything else here only raises the odds of failure.
-            let stop = id == "disk" && s.disk.free < 10 << 30;
+            let stop = id == "portable-os" || id == "disk" && s.disk.free < 10 << 30;
             add(if stop { Level::Stop } else { Level::Warn }, format!("{}.", f.title));
         }
     }

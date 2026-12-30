@@ -583,6 +583,38 @@ fn partition(volume: &str) -> Option<PARTITION_INFORMATION_EX> {
     }
 }
 
+/// How the drive behind a volume presents itself.
+fn drive_kind(volume: &str, d: &mut Disk) {
+    unsafe {
+        let Ok(h) = CreateFileW(&HSTRING::from(volume), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) else { return };
+        let mut n = 0;
+        let q = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceProperty, QueryType: PropertyStandardQuery, ..Default::default() };
+        // The descriptor is followed by strings of any length.
+        let mut b = [0u64; 128];
+        if DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some((&raw const q).cast()), size_of_val(&q) as u32, Some(b.as_mut_ptr().cast()), size_of_val(&b) as u32, Some(&mut n), None).is_ok()
+            && n as usize >= size_of::<STORAGE_DEVICE_DESCRIPTOR>()
+        {
+            let s = &*b.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>();
+            d.bus = Some(s.BusType.0);
+            d.removable = Some(s.RemovableMedia != 0);
+        }
+        let mut p = STORAGE_HOTPLUG_INFO::default();
+        if DeviceIoControl(h, IOCTL_STORAGE_GET_HOTPLUG_INFO, None, 0, Some((&raw mut p).cast()), size_of_val(&p) as u32, Some(&mut n), None).is_ok() {
+            d.hotplug = Some(p.DeviceHotplug != 0);
+        }
+        // Path is the "Bus Number" in Device Manager, which storahci uses for the port.
+        let mut a = [0u8; 8];
+        const IOCTL_SCSI_GET_ADDRESS: u32 = 0x41018;
+        if d.bus == Some(11)
+            && val::<u32>(r"SYSTEM\CurrentControlSet\Services\storahci\Enum", "Count").is_some_and(|c| c > 0)
+            && DeviceIoControl(h, IOCTL_SCSI_GET_ADDRESS, None, 0, Some(a.as_mut_ptr().cast()), 8, Some(&mut n), None).is_ok()
+        {
+            d.ahci_port = Some(a[5]);
+        }
+        let _ = CloseHandle(h);
+    }
+}
+
 fn disk() -> Disk {
     const ESP: u128 = 0xc12a7328_f81f_11d2_ba4b_00a0c93ec93b;
     const RECOVERY: u128 = 0xde94bba4_06d1_4d40_a16a_bfd50179d6ac;
@@ -590,6 +622,9 @@ fn disk() -> Disk {
     let mut d = Disk { system_drive: drive.clone(), ..Default::default() };
     (d.total, d.free) = space(&format!(r"{drive}\")).unwrap_or_default();
     d.gpt = partition(&format!(r"\\.\{drive}")).map(|p| p.PartitionStyle == PARTITION_STYLE_GPT);
+    drive_kind(&format!(r"\\.\{drive}"), &mut d);
+    d.portable_os = val::<u32>(r"SYSTEM\CurrentControlSet\Control", "PortableOperatingSystem").is_some_and(|v| v != 0);
+    d.internal_ports = val::<Vec<String>>(r"SYSTEM\CurrentControlSet\Services\storahci\Parameters\Device", "TreatAsInternalPort").unwrap_or_default();
 
     let mut name = [0u16; 64];
     unsafe {

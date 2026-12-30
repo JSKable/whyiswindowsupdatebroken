@@ -12,7 +12,7 @@ One portable exe that shows why Windows Update is paused, stalled, blocked or br
 - **Policy:** version pins (TargetReleaseVersion), WSUS (including dead servers), NoAutoUpdate and similar, deferrals, MDM, Configuration Manager
 - **Services:** missing, disabled, hung, or with a renamed DLL
 - **Failures:** update history and event log grouped per update, with the error explained
-- **Windows 11:** TPM, UEFI, Secure Boot, memory, disk, Microsoft's own appraiser result, safeguard holds, compatibility blockers (apps and drivers), the last Setup error with its extend code decoded, SetupDiag results, broken profiles
+- **Windows 11:** TPM, UEFI, Secure Boot, memory, disk, Windows wrongly marked as portable (`PortableOperatingSystem`), a system drive seen as removable, Microsoft's own appraiser result, safeguard holds, compatibility blockers (apps and drivers), the last Setup error with its extend code decoded, SetupDiag results, broken profiles
 - **Health:** DISM store check, CBS.log, free space, EFI partition, WinRE, network, proxy, hosts file, clock
 
 Scanning only reads. Every fix shows its steps first and waits for Run. Registry values, the hosts file and setup logs are backed up to `%ProgramData%\WhyIsWindowsUpdateBroken`.

@@ -103,6 +103,7 @@ pub static KNOWN: &[Known] = known! {
     0xC1900101 "MOSETUP_E_SETUP_PLATFORM" "Setup failed and rolled back. This is generic and most often a driver." "The extend code shows the phase. Update BIOS, storage and graphics drivers, unplug extras, and remove third-party antivirus." SETUP;
     0xC1900107 "MOSETUP_E_CLEANUP_PENDING" "A cleanup from an earlier upgrade attempt is still waiting." "Restart, then clear the leftover setup files." SETUP;
     0xC1900200 "MOSETUP_E_COMPAT_SYSREQ_BLOCK" "This PC does not meet the minimum requirements for the upgrade." "See the Windows 11 page for the failing requirement." NONE;
+    0xC1900201 "MOSETUP_E_COMPAT_SYSREQ_CANCEL" "The upgrade was cancelled because this PC did not meet a requirement." "See the Windows 11 page. A PC wrongly marked as portable Windows shows 'You can't install Windows on a USB drive using Setup' first." NONE;
     0xC1900202 "MOSETUP_E_COMPAT_DOWNLOADREQ_BLOCK" "This PC does not meet the minimum requirements to download the upgrade." "See the Windows 11 page for the failing requirement." NONE;
     0xC1900204 "MOSETUP_E_COMPAT_MIGCHOICE_BLOCK" "The chosen 'keep files and apps' option is not possible, usually because edition or language do not match." "Use media with the same edition and display language." NONE;
     0xC1900208 "MOSETUP_E_COMPAT_INSTALLREQ_BLOCK" "An incompatible app or driver is blocking the upgrade." "Remove or update the item listed on the Windows 11 page." SETUP;

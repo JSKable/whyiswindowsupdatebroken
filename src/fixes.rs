@@ -21,6 +21,8 @@ pub enum Fix {
     RerunAppraiser,
     ClearSetupLeftovers,
     EnableWinRe,
+    ClearPortable,
+    InternalPort,
     MatchLanguage,
     RestoreLanguage,
     InstallWin11,
@@ -44,6 +46,8 @@ pub const ALL: &[Fix] = &[
     Fix::RerunAppraiser,
     Fix::ClearSetupLeftovers,
     Fix::EnableWinRe,
+    Fix::ClearPortable,
+    Fix::InternalPort,
     Fix::MatchLanguage,
     Fix::RestoreLanguage,
     Fix::ClearProxy,
@@ -185,6 +189,8 @@ fn restart_wu() -> Step {
 }
 
 const NLS_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Nls\Language";
+const CONTROL_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Control";
+const AHCI_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\storahci\Parameters\Device";
 const MARK_KEY: &str = r"HKLM\SOFTWARE\WhyIsWindowsUpdateBroken";
 
 /// Language to switch Windows to: the ISO's, or en-US when no ISO is chosen.
@@ -262,6 +268,8 @@ impl Fix {
             Fix::RerunAppraiser => "Re-run the upgrade compatibility check",
             Fix::ClearSetupLeftovers => "Clear leftovers of a failed upgrade",
             Fix::EnableWinRe => "Turn on the recovery environment",
+            Fix::ClearPortable => "Clear the portable Windows mark",
+            Fix::InternalPort => "Treat the system drive as internal",
             Fix::MatchLanguage => "Match the Windows language to the ISO",
             Fix::RestoreLanguage => "Put the original Windows language back",
             Fix::InstallWin11 => "Upgrade to Windows 11 from the ISO",
@@ -290,6 +298,8 @@ impl Fix {
             Fix::RerunAppraiser => "Runs Microsoft's Compatibility Appraiser so old 'not compatible' results are evaluated again. Takes a few minutes.",
             Fix::ClearSetupLeftovers => "Saves the logs, then deletes $WINDOWS.~BT and $WINDOWS.~WS so the next attempt starts clean.",
             Fix::EnableWinRe => "Runs reagentc /enable. Feature upgrades and some security updates need WinRE.",
+            Fix::ClearPortable => "Sets PortableOperatingSystem to 0, so Windows no longer takes itself for a Windows To Go drive.",
+            Fix::InternalPort => "Adds the drive's SATA port to TreatAsInternalPort, so Windows stops treating an internal drive as removable.",
             Fix::MatchLanguage => "Installs the display language if it is missing, then makes it the system default (InstallLanguage) that Windows Setup compares with its ISO. Takes effect after a restart. Without an ISO chosen, uses English (United States).",
             Fix::RestoreLanguage => "Undoes the language change if the upgrade did not go ahead.",
             Fix::InstallWin11 => "Starts Windows Setup to upgrade this PC and keep its files and apps.",
@@ -315,6 +325,8 @@ impl Fix {
             Fix::ClearBits => Some("Downloads queued by other programs are cancelled too.".into()),
             Fix::ClearProxy => Some("If this network needs a proxy, updates will stop working until it is set again.".into()),
             Fix::ClearSetupLeftovers => Some("Any Windows upgrade that is partly downloaded or staged starts over. Windows.old is not touched.".into()),
+            Fix::ClearPortable => Some("Only for a PC that starts from its own internal drive. To undo it, set the value back to 1. Restart afterwards.".into()),
+            Fix::InternalPort => Some("Look for a BIOS update or turn off hot plug for this port in the BIOS first: that is the lasting fix. The current values are exported before the change. Restart afterwards.".into()),
             Fix::MatchLanguage => Some(format!(
                 "{}Restart afterwards, then start the upgrade. The old values are saved, and can be put back here. Editing this value is a common technician's workaround, not something Microsoft documents.",
                 if has_pack(s) { "" } else { "The language is not installed yet, so it is downloaded from Microsoft first. That can take a while. " }
@@ -405,6 +417,25 @@ impl Fix {
                 s.setup.leftovers.iter().map(|p| act(Act::RemoveSetupFolder(p.clone()))).collect()
             }
             Fix::EnableWinRe => vec![cmd("reagentc.exe", &["/enable"]), cmd("reagentc.exe", &["/info"])],
+            // On a real Windows To Go drive the mark is correct, so it stays.
+            Fix::ClearPortable if !s.disk.portable_os || s.disk.external() || s.disk.removable == Some(true) => vec![],
+            Fix::ClearPortable => vec![
+                cmd("reg.exe", &["add", CONTROL_KEY, "/v", "PortableOperatingSystem", "/t", "REG_DWORD", "/d", "0", "/f"]),
+            ],
+            Fix::InternalPort => {
+                let Some(port) = s.disk.ahci_port.filter(|_| s.disk.seen_removable()) else { return vec![] };
+                let mut ports = s.disk.internal_ports.clone();
+                let port = port.to_string();
+                if ports.contains(&port) {
+                    return vec![];
+                }
+                ports.push(port);
+                vec![
+                    cmd("reg.exe", &["export", AHCI_KEY, r"%BACKUP%\storahci.reg", "/y"]),
+                    // The value replaces the old one, so ports set earlier go along.
+                    cmd("reg.exe", &["add", AHCI_KEY, "/v", "TreatAsInternalPort", "/t", "REG_MULTI_SZ", "/d", &ports.join(r"\0"), "/f"]),
+                ]
+            }
             Fix::MatchLanguage => match_language(s),
             Fix::RestoreLanguage => {
                 let Some((i, d)) = &s.os.lang_before else { return vec![] };
@@ -433,6 +464,11 @@ impl Fix {
             Fix::MatchLanguage => "The language cannot be added to this Windows version. Use an ISO in the language Windows was installed with.",
             Fix::RestoreLanguage if s.os.lang_upgraded => "Windows has been upgraded since the language was changed, so it stays. Other display languages are in Settings, Time & language.",
             Fix::RestoreLanguage => "This tool has not changed the language.",
+            Fix::ClearPortable if s.disk.portable_os => "This Windows runs from an external or removable drive, so the mark is right.",
+            Fix::ClearPortable => "Windows is not marked as portable.",
+            Fix::InternalPort if !s.disk.seen_removable() => "The system drive is not seen as removable.",
+            Fix::InternalPort if s.disk.ahci_port.is_none() => "Only for SATA drives on Microsoft's own AHCI driver. Use the BIOS or the storage driver's settings.",
+            Fix::InternalPort => "The port is already set as internal. Restart if that was just done.",
             Fix::InstallWin11 => "Something on the Install Windows 11 page still stops the upgrade.",
             Fix::ClearSetupLeftovers if s.setup.running => "Windows Setup is running, so its files are left alone.",
             Fix::ClearSetupLeftovers => "No leftover setup folders.",

@@ -705,6 +705,10 @@ impl App {
             row(ui, (h.ram > 0).then_some(h.ram >= 3700 << 20), "Memory", gb(h.ram));
             row(ui, (s.disk.total > 0).then_some(s.disk.total >= 58 << 30), "System drive", format!("{}, {} free", gb(s.disk.total), gb(s.disk.free)));
             row(ui, s.disk.gpt, "Disk layout", match s.disk.gpt { Some(true) => "GPT".into(), Some(false) => "MBR. Convert with mbr2gpt before switching to UEFI.".into(), None => "Could not be read".into() });
+            let d = &s.disk;
+            let seen = if d.removable == Some(true) { "seen as removable" } else if d.external() { "external" } else if d.hotplug == Some(true) { "internal, but Windows can eject it" } else { "internal" };
+            row(ui, d.bus.map(|_| !d.external() && !d.seen_removable()), "Drive type", if d.bus.is_some() { format!("{}, {seen}", d.bus_name()) } else { "Could not be read".into() });
+            row(ui, Some(!d.portable_os), "Portable Windows", if d.portable_os { "Yes. Windows Setup refuses to upgrade.".into() } else { "No".into() });
             if let Some((t, free)) = s.disk.system_partition {
                 row(ui, Some(free >= 15 << 20), "EFI partition", format!("{} free of {}", gb(free), gb(t)));
             }

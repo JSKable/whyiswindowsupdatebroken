@@ -241,6 +241,44 @@ pub struct Disk {
     pub recovery_partition: Option<(u64, u64)>,
     pub winre_enabled: Option<bool>,
     pub download_cache: u64,
+    /// PortableOperatingSystem is set: Windows takes this for a Windows To Go drive.
+    pub portable_os: bool,
+    /// The bus of the drive Windows runs from (STORAGE_BUS_TYPE).
+    pub bus: Option<i32>,
+    /// That drive reports removable media: "Removable" in Disk Management.
+    pub removable: Option<bool>,
+    /// Windows offers to eject it, as on a hot-plug SATA port.
+    pub hotplug: Option<bool>,
+    /// The SATA port number, when Microsoft's own AHCI driver runs the drive.
+    pub ahci_port: Option<u8>,
+    /// Ports already listed in TreatAsInternalPort.
+    pub internal_ports: Vec<String>,
+}
+
+impl Disk {
+    /// Plugged in from outside: USB or FireWire. The portable mark is then right.
+    pub fn external(&self) -> bool {
+        matches!(self.bus, Some(4 | 7))
+    }
+    pub fn seen_removable(&self) -> bool {
+        self.removable == Some(true) || self.hotplug == Some(true)
+    }
+    pub fn bus_name(&self) -> &'static str {
+        match self.bus {
+            Some(1) => "SCSI",
+            Some(3) => "ATA",
+            Some(4) => "FireWire",
+            Some(7) => "USB",
+            Some(8) => "RAID",
+            Some(10) => "SAS",
+            Some(11) => "SATA",
+            Some(12) => "SD",
+            Some(13) => "eMMC",
+            Some(17) => "NVMe",
+            Some(19) => "UFS",
+            _ => "Unknown bus",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

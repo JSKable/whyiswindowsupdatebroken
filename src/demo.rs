@@ -65,6 +65,10 @@ pub fn healthy() -> Snapshot {
         recovery_partition: Some((900 << 20, 310 << 20)),
         winre_enabled: Some(true),
         download_cache: 640 << 20,
+        bus: Some(17),
+        removable: Some(false),
+        hotplug: Some(false),
+        ..Default::default()
     };
     s.hw = Hardware {
         cpu: "Intel(R) Core(TM) i5-1145G7 @ 2.60GHz".into(),

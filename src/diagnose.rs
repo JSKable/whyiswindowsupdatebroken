@@ -705,6 +705,14 @@ fn reboot(s: &Snapshot, o: &mut Out) {
     f.ev(format!("Last full boot was {} ago", span(s.os.uptime_secs as i64))).up();
 }
 
+fn yes_no(b: Option<bool>) -> &'static str {
+    match b {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "unknown",
+    }
+}
+
 fn disk(s: &Snapshot, o: &mut Out) {
     let d = &s.disk;
     if d.total > 0 && d.free < 20 * GIB {
@@ -734,6 +742,53 @@ fn disk(s: &Snapshot, o: &mut Out) {
             .ev(format!("{:.1} MB free of {:.0} MB", free as f64 / MIB as f64, total as f64 / MIB as f64))
             .up();
         }
+    }
+    let how = format!(
+        "{} is on {}: removable media {}, can be ejected {}",
+        d.system_drive,
+        d.bus_name(),
+        yes_no(d.removable),
+        yes_no(d.hotplug)
+    );
+    let outside = d.external() || d.removable == Some(true);
+    if d.portable_os {
+        let f = o.add(
+            "portable-os",
+            Kind::Blocked,
+            if outside { "This is a portable Windows, run from an external drive" } else { "Windows thinks it is running from a portable drive" },
+            if outside {
+                "Windows Setup refuses to upgrade it: \"You can't install Windows on a USB flash drive using Setup\". Move Windows to an internal drive, or install Windows 11 there."
+            } else {
+                "The drive is internal, but Windows is marked as Windows To Go, often left by the tool that installed or cloned it. Windows Setup refuses to upgrade: \"You can't install Windows on a USB flash drive using Setup\". Clear the mark, then restart."
+            },
+        );
+        f.ev("PortableOperatingSystem = 1").ev(how.clone());
+        if !outside {
+            f.fix(&[Fix::ClearPortable, Fix::Restart]);
+        }
+        f.up();
+    }
+    let fix: &[Fix] = if d.ahci_port.is_some() { &[Fix::InternalPort] } else { &[] };
+    if outside && !d.portable_os {
+        o.add(
+            "os-removable",
+            Kind::Warning,
+            format!("Windows runs from a drive seen as {}", if d.removable == Some(true) { "removable" } else { "external" }),
+            "This alone does not stop Windows 11 Setup, but Windows can mark itself as portable on such a drive, and that does. If the drive is really built in, check the storage settings in the BIOS and the storage driver.",
+        )
+        .ev(how)
+        .fix(fix)
+        .up();
+    } else if d.hotplug == Some(true) && !outside {
+        o.add(
+            "os-removable",
+            Kind::Warning,
+            "Windows sees its own drive as one that can be ejected",
+            "The BIOS marks this drive's port as external or hot-plug. This does not stop updates by itself, but someone can eject the drive by mistake. Install the newest BIOS or turn off hot plug for the port. If that is not possible, the fix here tells Windows the port is internal.",
+        )
+        .ev(how)
+        .fix(fix)
+        .up();
     }
     if d.winre_enabled == Some(false) {
         o.add(
@@ -1346,6 +1401,50 @@ mod tests {
         assert_eq!(ids(&s), ["drivers-left"]);
         s.setup.last_error = Some(SetupError { code: 0xC1900208, extend: None, when: None, file: String::new(), line: String::new() });
         assert!(ids(&s).contains(&"compat-block") && !ids(&s).contains(&"drivers-left"));
+    }
+
+    #[test]
+    fn portable_mark_is_only_cleared_on_an_internal_drive() {
+        let mut s = demo::healthy();
+        s.disk.portable_os = true;
+        let f = diagnose(&s);
+        let p = f.iter().find(|f| f.id == "portable-os").unwrap();
+        assert!(p.kind == Kind::Blocked && p.fixes.contains(&Fix::ClearPortable));
+        let plan = Fix::ClearPortable.plan(&s);
+        assert!(plan[0].show().ends_with("/v PortableOperatingSystem /t REG_DWORD /d 0 /f"));
+        // A real Windows To Go stick: say so, and leave the mark alone.
+        for (bus, removable) in [(7, false), (7, true), (12, true)] {
+            s.disk.bus = Some(bus);
+            s.disk.removable = Some(removable);
+            let f = diagnose(&s);
+            assert!(f.iter().find(|f| f.id == "portable-os").unwrap().fixes.is_empty());
+            assert!(Fix::ClearPortable.plan(&s).is_empty());
+        }
+        // Built-in eMMC in a cheap laptop is internal.
+        s.disk.bus = Some(13);
+        s.disk.removable = Some(false);
+        assert!(!Fix::ClearPortable.plan(&s).is_empty());
+    }
+
+    #[test]
+    fn hotplug_port_is_made_internal_and_keeps_the_others() {
+        let mut s = demo::healthy();
+        assert!(Fix::InternalPort.plan(&s).is_empty());
+        s.disk.bus = Some(11);
+        s.disk.hotplug = Some(true);
+        assert_eq!(ids(&s), ["os-removable"]);
+        assert!(diagnose(&s)[0].fixes.is_empty());
+        // Another vendor's driver does not read this setting.
+        assert!(Fix::InternalPort.plan(&s).is_empty());
+        s.disk.ahci_port = Some(2);
+        assert_eq!(diagnose(&s)[0].fixes, [Fix::InternalPort]);
+        s.disk.internal_ports = vec!["0".into()];
+        assert!(Fix::InternalPort.plan(&s)[1].show().ends_with(r"/t REG_MULTI_SZ /d 0\02 /f"));
+        s.disk.internal_ports.push("2".into());
+        assert!(Fix::InternalPort.plan(&s).is_empty());
+        s.disk.hotplug = Some(false);
+        s.disk.bus = Some(7);
+        assert_eq!(ids(&s), ["os-removable"]);
     }
 
     #[test]
